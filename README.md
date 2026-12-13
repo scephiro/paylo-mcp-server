@@ -3,7 +3,7 @@
 
 The **Paylo MCP Server** connects AI assistants to [Paylo](https://usepaylo.com), a Nigerian commerce platform, via the [Model Context Protocol](https://modelcontextprotocol.io).
 
-- **Shoppers:** search verified Paylo stores, products and services by name, category, state and area, and read shared gift wishlists.
+- **Shoppers:** search verified Paylo stores, products and services by name, category, price, state and area; get a link to a ready basket to pay for on Paylo; and read shared gift wishlists.
 - **Sellers:** get Paylo's current plans, fees and features from Paylo's own maintained data, and a one-tap signup link to open a store.
 
 ---
@@ -26,7 +26,8 @@ It speaks Streamable HTTP at `/` and `/mcp`, with legacy SSE at `/sse`. No accou
 
 ## Safety and data
 
-- **Read-only.** Every tool reads public Paylo data. The connector cannot sign in to an account, place orders, take payments or move money.
+- **Reads public data, with one exception.** Every tool but `get_cart_link` only reads public Paylo data. No tool can sign in to an account, place orders, take payments or move money.
+- **Buying is the shopper's own action.** `get_cart_link` only returns a link. It never places an order, holds stock or charges anyone. At a store that has saved carts switched on, the basket is saved as a cart that expires after 24 hours, recorded against the assistant that asked; everywhere else nothing is written. Either way the shopper opens the link, checks the basket and pays through Paylo's normal checkout.
 - **Signup is the user's own action.** `get_seller_signup_link` only returns a link. Nothing is created until the user opens it, ticks the box to accept Paylo's [Terms of Service](https://usepaylo.com/terms-of-service) themselves and picks a Google or Apple account. Identity verification (KYC) happens later in the Paylo Business app, never through the assistant.
 - **No credentials.** The connector never asks for passwords, card details or ID documents.
 - **Seller-written content.** Store names, descriptions and product text are written by sellers and returned as data.
@@ -47,12 +48,14 @@ Email [support@usepaylo.com](mailto:support@usepaylo.com) or visit the [Paylo he
 |------|-------------|
 | `search_storefronts` | Search active Paylo storefronts by name, keyword, or category |
 | `get_storefront` | Get full catalog summary and stats for a storefront by slug |
-| `search_products` | Search products across all stores or within a specific storefront |
-| `get_product` | Get details for a single product by storefront slug and product slug |
-| `search_services` | Search services across all stores or within a specific storefront |
-| `get_categories` | List categories available within a storefront |
+| `search_products` | Search products across all stores or within one, with price, state, area and stock filters, sorting and paging |
+| `get_product` | Get one product in full by id, handle or slug, with its variants and options |
+| `search_services` | Search bookable services across all stores or within one, with price, state and area filters |
+| `get_cart_link` | Turn chosen products from one store into a link to a ready basket; nothing is ordered or charged until the shopper pays on Paylo |
+| `get_categories` | List Paylo's browse categories with store and item counts, or one store's own categories |
 | `get_wishlist` | Get a public wishlist by share link or token, with item funding progress |
 | `get_changelog` | Explain Paylo's features from the platform changelog |
+| `search_guides` | Search Paylo's own guides and comparison articles (summaries and links) |
 | `get_seller_overview` | Paylo for sellers: what it does, fees, and how to start |
 | `get_seller_signup_link` | One-tap seller signup link (Google/Apple sign-in) with referral attribution; nothing is created until the user opens it |
 

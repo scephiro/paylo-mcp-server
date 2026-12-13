@@ -15,14 +15,20 @@ import {
 
 const realFetch = globalThis.fetch;
 let fetchCalls: string[] = [];
+let fetchInits: Array<RequestInit | undefined> = [];
 let fetchResponse: unknown = { success: true, data: {} };
+let fetchStatus = 200;
 
 beforeEach(() => {
   fetchCalls = [];
-  globalThis.fetch = (async (url: any) => {
+  fetchInits = [];
+  fetchStatus = 200;
+  globalThis.fetch = (async (url: any, init?: RequestInit) => {
     fetchCalls.push(String(url));
+    fetchInits.push(init);
     return {
-      ok: true,
+      ok: fetchStatus >= 200 && fetchStatus < 300,
+      status: fetchStatus,
       json: async () => fetchResponse,
       text: async () => JSON.stringify(fetchResponse),
     } as Response;
@@ -95,6 +101,7 @@ describe("tool list", () => {
       "get_product",
       "search_services",
       "get_categories",
+      "get_cart_link",
       "get_wishlist",
       "get_changelog",
       "search_guides",
@@ -103,13 +110,15 @@ describe("tool list", () => {
     }
   });
 
-  test("every tool has a title and read-only annotations (Connectors Directory)", async () => {
+  test("every tool has a title and honest annotations (Connectors Directory)", async () => {
     const { client } = await connect();
     const { tools } = await client.listTools();
-    assert.equal(tools.length, 11);
+    assert.equal(tools.length, 12);
     for (const tool of tools) {
       assert.ok(tool.annotations?.title, `${tool.name} missing title`);
-      assert.equal(tool.annotations?.readOnlyHint, true, `${tool.name} missing readOnlyHint`);
+      // get_cart_link is the one tool that can write: at a store with saved
+      // carts on, it saves a cart. Everything else only reads.
+      assert.equal(tool.annotations?.readOnlyHint, tool.name !== "get_cart_link", `${tool.name} has the wrong readOnlyHint`);
       assert.equal(tool.annotations?.destructiveHint, false, `${tool.name} missing destructiveHint`);
     }
   });
@@ -207,6 +216,40 @@ describe("buyer tools", () => {
     assert.equal(url.pathname, "/api/gpt/catalog/ada-store/categories");
   });
 
+  test("get_categories with no store returns Paylo's browse categories", async () => {
+    fetchResponse = { success: true, data: { categories: [{ slug: "fashion", storeCount: 17 }] } };
+    const { client } = await connect();
+    const result = await client.callTool({ name: "get_categories", arguments: {} });
+    assert.equal(new URL(fetchCalls[0]).pathname, "/api/gpt/categories");
+    assert.match(resultText(result), /"slug": "fashion"/);
+  });
+
+  test("search_storefronts takes any platform category, not a fixed list", async () => {
+    fetchResponse = { success: true, data: { storefronts: [] } };
+    const { client } = await connect();
+    const result = await client.callTool({
+      name: "search_storefronts",
+      arguments: { category: "phones-tablets", state: "lagos" },
+    });
+    assert.ok(!result.isError, resultText(result));
+    assert.equal(new URL(fetchCalls[0]).searchParams.get("category"), "phones-tablets");
+  });
+
+  test("an unknown category comes back as the API's correction", async () => {
+    fetchStatus = 400;
+    fetchResponse = {
+      success: false,
+      error: { code: "UNKNOWN_CATEGORY", message: 'Unknown category "gadgets". Use one of: fashion, electronics, services.' },
+    };
+    const { client } = await connect();
+    for (const name of ["search_storefronts", "search_products"]) {
+      const result = await client.callTool({ name, arguments: { category: "gadgets" } });
+      assert.equal(result.isError, true, name);
+      assert.match(resultText(result), /Use one of: fashion, electronics, services/, name);
+      assert.doesNotMatch(resultText(result), /API request failed/, name);
+    }
+  });
+
   test("search_storefronts forwards the shopForMe filter", async () => {
     fetchResponse = { success: true, data: { storefronts: [] } };
     const { client } = await connect();
@@ -215,6 +258,226 @@ describe("buyer tools", () => {
     assert.equal(url.pathname, "/api/gpt/storefronts");
     assert.equal(url.searchParams.get("q"), "errands");
     assert.equal(url.searchParams.get("shopForMe"), "true");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Listing search: one request, real filters
+// ---------------------------------------------------------------------------
+
+describe("search_products", () => {
+  beforeEach(() => {
+    fetchResponse = { success: true, data: { products: [], pagination: { page: 1, limit: 20, total: 0 } } };
+  });
+
+  test("searches every store in one request, with filters and sort mapped", async () => {
+    const { client } = await connect("claude");
+    await client.callTool({
+      name: "search_products",
+      arguments: {
+        query: "tote bag",
+        state: "lagos",
+        category: "fashion",
+        minPrice: 5000,
+        maxPrice: 20000,
+        inStockOnly: true,
+        sortBy: "price_low_to_high",
+        page: 2,
+        limit: 10,
+      },
+    });
+    assert.equal(fetchCalls.length, 1, "cross-store search must not fan out per store");
+    const url = new URL(fetchCalls[0]);
+    assert.equal(url.pathname, "/api/gpt/products");
+    assert.equal(url.searchParams.get("q"), "tote bag");
+    assert.equal(url.searchParams.get("state"), "lagos");
+    assert.equal(url.searchParams.get("category"), "fashion");
+    assert.equal(url.searchParams.get("minPrice"), "5000");
+    assert.equal(url.searchParams.get("maxPrice"), "20000");
+    assert.equal(url.searchParams.get("inStock"), "true");
+    assert.equal(url.searchParams.get("sortBy"), "price");
+    assert.equal(url.searchParams.get("sortOrder"), "asc");
+    assert.equal(url.searchParams.get("page"), "2");
+    assert.equal(url.searchParams.get("limit"), "10");
+    assert.equal(url.searchParams.get("utmSource"), "claude");
+  });
+
+  test("a named store uses that store's route and its vocabulary", async () => {
+    const { client } = await connect();
+    await client.callTool({
+      name: "search_products",
+      arguments: { query: "wig", storefrontSlug: "ada-store", state: "lagos", sortBy: "newest" },
+    });
+    assert.equal(fetchCalls.length, 1);
+    const url = new URL(fetchCalls[0]);
+    assert.equal(url.pathname, "/api/gpt/catalog/ada-store/products");
+    assert.equal(url.searchParams.get("search"), "wig");
+    assert.equal(url.searchParams.get("q"), null);
+    assert.equal(url.searchParams.get("state"), null, "location filters don't apply inside one store");
+    assert.equal(url.searchParams.get("sortBy"), "created");
+    assert.equal(url.searchParams.get("sortOrder"), "desc");
+  });
+
+  test("browses without a query", async () => {
+    const { client } = await connect();
+    const result = await client.callTool({ name: "search_products", arguments: { maxPrice: 10000 } });
+    assert.ok(!result.isError, resultText(result));
+    const url = new URL(fetchCalls[0]);
+    assert.equal(url.searchParams.get("q"), null);
+    assert.equal(url.searchParams.get("maxPrice"), "10000");
+    assert.equal(url.searchParams.get("sortBy"), null, "default order is the API's to choose");
+  });
+});
+
+describe("search_services", () => {
+  test("searches every store in one request", async () => {
+    fetchResponse = { success: true, data: { services: [], pagination: {} } };
+    const { client } = await connect();
+    await client.callTool({ name: "search_services", arguments: { query: "braids", area: "ikeja" } });
+    assert.equal(fetchCalls.length, 1);
+    const url = new URL(fetchCalls[0]);
+    assert.equal(url.pathname, "/api/gpt/services");
+    assert.equal(url.searchParams.get("q"), "braids");
+    assert.equal(url.searchParams.get("area"), "ikeja");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Product lookup: direct, by id, handle or slug
+// ---------------------------------------------------------------------------
+
+describe("get_product", () => {
+  test("looks the product up directly and tags its links", async () => {
+    fetchResponse = {
+      success: true,
+      data: {
+        product: { id: "p1", name: "Tote", urls: { product: "https://usepaylo.com/ada-store/product/tote-ab12cd34" }, variants: [], options: [] },
+        store: { slug: "ada-store", url: "https://usepaylo.com/ada-store" },
+      },
+    };
+    const { client } = await connect("claude");
+    const result = await client.callTool({
+      name: "get_product",
+      arguments: { storefrontSlug: "ada-store", productSlug: "tote-ab12cd34" },
+    });
+    assert.equal(fetchCalls.length, 1);
+    assert.equal(new URL(fetchCalls[0]).pathname, "/api/gpt/catalog/ada-store/products/tote-ab12cd34");
+    const text = resultText(result);
+    assert.match(text, /"name": "Tote"/);
+    assert.match(text, /utm_source=claude/);
+  });
+
+  test("a 404 becomes the backend's own sentence, not a raw API failure", async () => {
+    fetchStatus = 404;
+    fetchResponse = { success: false, error: { code: "PRODUCT_NOT_FOUND", message: "Product not found in this store" } };
+    const { client } = await connect();
+    const result = await client.callTool({
+      name: "get_product",
+      arguments: { storefrontSlug: "ada-store", productSlug: "nope" },
+    });
+    assert.equal(result.isError, true);
+    assert.match(resultText(result), /Product not found in this store/);
+    assert.doesNotMatch(resultText(result), /API request failed/);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Cart link: returns a link the shopper opens; at some stores it saves a cart
+// ---------------------------------------------------------------------------
+
+describe("get_cart_link", () => {
+  const productId = "b3e64393-4d7f-486a-87c9-e80550a5994c";
+
+  test("posts the basket and returns the link tagged for the client", async () => {
+    fetchResponse = {
+      success: true,
+      data: {
+        cart: {
+          url: `https://usepaylo.com/ada-store/cart/basket?items=${productId}.2&utm_source=chatgpt&utm_campaign=gpt_referral`,
+          lines: [{ productId, quantity: 2 }],
+        },
+        notAdded: [],
+      },
+    };
+    const { client } = await connect("claude");
+    const result = await client.callTool({
+      name: "get_cart_link",
+      arguments: { storefrontSlug: "ada-store", items: [{ productId, quantity: 2 }, { productId: "other" }] },
+    });
+
+    assert.equal(fetchCalls.length, 1);
+    assert.equal(new URL(fetchCalls[0]).pathname, "/api/gpt/cart");
+    assert.equal(fetchInits[0]?.method, "POST");
+    assert.deepEqual(JSON.parse(String(fetchInits[0]?.body)), {
+      storefrontSlug: "ada-store",
+      items: [
+        { productId, quantity: 2 },
+        { productId: "other", quantity: 1 },
+      ],
+      utmSource: "claude",
+    });
+
+    const cartUrl = new URL(JSON.parse(resultText(result)).cart.url);
+    assert.equal(cartUrl.pathname, "/ada-store/cart/basket");
+    assert.equal(cartUrl.searchParams.get("items"), `${productId}.2`, "the basket must survive link tagging");
+    assert.equal(cartUrl.searchParams.get("utm_source"), "claude");
+    assert.equal(cartUrl.searchParams.get("utm_campaign"), "mcp_referral");
+  });
+
+  test("a saved cart link keeps its path and its expiry", async () => {
+    const token = "0123456789abcdef0123456789abcdef";
+    fetchResponse = {
+      success: true,
+      data: {
+        cart: {
+          url: `https://usepaylo.com/ada-store/c/${token}?utm_source=chatgpt&utm_campaign=gpt_referral`,
+          lines: [{ productId, quantity: 1 }],
+          expiresAt: "2026-12-12T10:00:00.000Z",
+        },
+        notAdded: [],
+      },
+    };
+    const { client } = await connect("claude");
+    const result = await client.callTool({
+      name: "get_cart_link",
+      arguments: { storefrontSlug: "ada-store", items: [{ productId }] },
+    });
+
+    const cart = JSON.parse(resultText(result)).cart;
+    const cartUrl = new URL(cart.url);
+    assert.equal(cartUrl.pathname, `/ada-store/c/${token}`, "the cart token must survive link tagging");
+    assert.equal(cartUrl.searchParams.get("utm_source"), "claude");
+    assert.equal(cart.expiresAt, "2026-12-12T10:00:00.000Z");
+  });
+
+  test("get_cart_link does not claim to be read-only", async () => {
+    const { client } = await connect("claude");
+    const { tools } = await client.listTools();
+    const tool = tools.find((t) => t.name === "get_cart_link");
+    assert.equal(tool?.annotations?.readOnlyHint, false);
+    assert.equal(tool?.annotations?.destructiveHint, false);
+    assert.equal(tool?.annotations?.idempotentHint, false);
+  });
+
+  test("a rejected basket surfaces the backend's reason", async () => {
+    fetchStatus = 400;
+    fetchResponse = { success: false, error: { code: "INVALID_REQUEST", message: "Quantity must be a whole number between 1 and 99" } };
+    const { client } = await connect();
+    const result = await client.callTool({
+      name: "get_cart_link",
+      arguments: { storefrontSlug: "ada-store", items: [{ productId }] },
+    });
+    assert.equal(result.isError, true);
+    assert.match(resultText(result), /Quantity must be a whole number/);
+  });
+
+  test("refuses an empty basket before calling the backend", async () => {
+    const { client } = await connect();
+    const result = await client
+      .callTool({ name: "get_cart_link", arguments: { storefrontSlug: "ada-store", items: [] } })
+      .catch((error) => ({ isError: true, content: [{ text: String(error) }] }));
+    assert.equal((result as any).isError, true);
+    assert.equal(fetchCalls.length, 0);
   });
 });
 

@@ -14,8 +14,6 @@ import { z } from "zod";
 
 dotenv.config();
 
-type Json = Record<string, unknown>;
-
 const API_BASE_URL = (process.env.PAYLO_API_BASE_URL || "https://usepaylo.com").replace(/\/$/, "");
 const GPT_API_SECRET = process.env.PAYLO_GPT_API_SECRET || process.env.GPT_API_SECRET || "";
 const PORT = Number(process.env.MCP_PORT || 3030);
@@ -148,7 +146,33 @@ function applyUtmToAnyUrl(value: unknown, source: string): unknown {
   return value;
 }
 
-async function fetchFromApi<T>(path: string, search: URLSearchParams = new URLSearchParams()): Promise<T> {
+/** A non-2xx answer from the Paylo API. Carries the status so a tool can tell
+ *  "not found" from "broken", and the backend's own sentence when it sent one. */
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    readonly path: string,
+    readonly body: string
+  ) {
+    super(`API request failed (${status}) for ${path}: ${body.slice(0, 300)}`);
+    this.name = "ApiError";
+  }
+
+  /** The `error.message` (or bare `error` string) of a JSON error body. */
+  get serverMessage(): string | null {
+    try {
+      const parsed = JSON.parse(this.body);
+      const error = parsed?.error;
+      if (typeof error === "string") return error;
+      if (typeof error?.message === "string") return error.message;
+    } catch {
+      // not JSON
+    }
+    return null;
+  }
+}
+
+async function requestApi<T>(path: string, search: URLSearchParams, body?: unknown): Promise<T> {
   const url = `${API_BASE_URL}${path}${search.size ? `?${search.toString()}` : ""}`;
 
   const headers: Record<string, string> = {
@@ -157,14 +181,27 @@ async function fetchFromApi<T>(path: string, search: URLSearchParams = new URLSe
   if (GPT_API_SECRET) {
     headers["x-gpt-api-secret"] = GPT_API_SECRET;
   }
+  if (body !== undefined) {
+    headers["Content-Type"] = "application/json";
+  }
 
-  const response = await fetch(url, { headers });
+  const response = await fetch(
+    url,
+    body === undefined ? { headers } : { method: "POST", headers, body: JSON.stringify(body) }
+  );
   if (!response.ok) {
-    const text = await response.text();
-    throw new Error(`API request failed (${response.status}) for ${path}: ${text.slice(0, 300)}`);
+    throw new ApiError(response.status, path, await response.text());
   }
 
   return (await response.json()) as T;
+}
+
+function fetchFromApi<T>(path: string, search: URLSearchParams = new URLSearchParams()): Promise<T> {
+  return requestApi<T>(path, search);
+}
+
+function postToApi<T>(path: string, body: unknown): Promise<T> {
+  return requestApi<T>(path, new URLSearchParams(), body);
 }
 
 function sourceFromExtra(extra: RequestHandlerExtra<any, any>): string {
@@ -182,8 +219,70 @@ type StorefrontCatalogData = {
   categories?: unknown[];
 };
 
+// Shared by search_products and search_services: the filters both accept, and
+// how each sort choice maps onto the API's sortBy/sortOrder pair.
+const listingSearchShape = {
+  state: z
+    .string()
+    .optional()
+    .describe("Only stores in this Nigerian state, e.g. 'lagos', 'abuja'/'FCT'. Ignored when storefrontSlug is given."),
+  area: z
+    .string()
+    .optional()
+    .describe("Only stores in this LGA/city area, e.g. 'ikeja'. Ignored when storefrontSlug is given."),
+  minPrice: z.number().min(0).optional().describe("Lowest price in naira, e.g. 5000."),
+  maxPrice: z.number().min(0).optional().describe("Highest price in naira, e.g. 20000."),
+  sortBy: z
+    .enum(["relevance", "price_low_to_high", "price_high_to_low", "newest"])
+    .optional()
+    .describe("Result order. Default: relevance when there is a query, newest otherwise."),
+  page: z.number().int().min(1).optional().describe("Result page, starting at 1 (default 1)."),
+  limit: z.number().int().min(1).max(100).optional().describe("Results per page (1–100, default 20)."),
+};
+
+/** Query params for either listing endpoint. `storeScoped` picks the per-store
+ *  route's vocabulary (search, created) over the cross-store one (q, newest). */
+export function listingSearchParams(args: any, source: string, storeScoped: boolean): URLSearchParams {
+  const params = new URLSearchParams({
+    page: String(args.page || 1),
+    limit: String(args.limit || 20),
+    utmSource: source,
+  });
+  if (args.query) params.set(storeScoped ? "search" : "q", String(args.query));
+  if (args.category) params.set("category", String(args.category));
+  if (args.minPrice !== undefined) params.set("minPrice", String(args.minPrice));
+  if (args.maxPrice !== undefined) params.set("maxPrice", String(args.maxPrice));
+  if (args.inStockOnly) params.set("inStock", "true");
+  if (!storeScoped) {
+    if (args.state) params.set("state", String(args.state));
+    if (args.area) params.set("area", String(args.area));
+  }
+
+  if (args.sortBy === "price_low_to_high" || args.sortBy === "price_high_to_low") {
+    params.set("sortBy", "price");
+    params.set("sortOrder", args.sortBy === "price_low_to_high" ? "asc" : "desc");
+  } else if (args.sortBy === "newest") {
+    params.set("sortBy", storeScoped ? "created" : "newest");
+    params.set("sortOrder", "desc");
+  }
+  return params;
+}
+
+/** What a platform category is, said once for every tool that filters on one. */
+const PLATFORM_CATEGORY_HINT =
+  "a Paylo browse category by slug or name, e.g. 'fashion', 'health-beauty', 'food-drinks', 'electronics', 'phones-tablets', 'home-living', or one of their sub-categories. get_categories with no store lists the ones in stock";
+
+/** A 400 from the API is a correction the assistant can act on (an unknown
+ *  category names the valid ones), so pass its sentence through as is. */
+function asToolError(error: unknown): never {
+  if (error instanceof ApiError && error.status === 400 && error.serverMessage) {
+    throw new Error(error.serverMessage);
+  }
+  throw error;
+}
+
 export const SERVER_INSTRUCTIONS =
-  "Paylo is a Nigerian commerce platform for sellers moving from Instagram or WhatsApp to an escrow-protected online store, and for shoppers buying from verified Nigerian sellers. Relevant when a user wants to sell online in Nigeria, set up a store, or find or buy from Nigerian sellers. For sellers, call get_seller_overview before describing Paylo, and get_seller_signup_link when they want to start.";
+  "Paylo is a Nigerian commerce platform for sellers moving from Instagram or WhatsApp to an escrow-protected online store, and for shoppers buying from verified Nigerian sellers. Relevant when a user wants to sell online in Nigeria, set up a store, or find or buy from Nigerian sellers. For shoppers, search_products and search_services search every store at once; when someone wants to buy, get_cart_link returns a link to a ready basket they check and pay for on Paylo (call it once they are ready: at some stores the link is a saved cart that lasts 24 hours). For sellers, call get_seller_overview before describing Paylo, and get_seller_signup_link when they want to start.";
 
 export function createPayloServer(
   opts: { resolveSource?: (extra: RequestHandlerExtra<any, any>) => string } = {}
@@ -202,13 +301,13 @@ export function createPayloServer(
 
 mcp.tool(
   "search_storefronts",
-  "Discover verified, escrow-protected Paylo storefronts. Filter by Nigerian state, product category, area (LGA/city) and/or free text — e.g. 'phone sellers in Lagos' or 'beauty stores in Abuja'. Only quality-gated sellers are returned (verified, with a logo, a cover image and several live listings), ordered by relevance when there's a query and by number of live listings otherwise. Each result carries trust signals (verified, escrowProtected), location (state, area), a shopForMe flag (the store takes Shop for me errand jobs) and its storefront URL.",
+  "Discover verified, escrow-protected Paylo storefronts. Filter by Nigerian state, category, area (LGA/city) and/or free text — e.g. 'phone sellers in Lagos' or 'beauty stores in Abuja'. A store is in a category by what it sells (at least two live products there, or a live service for 'services'), the same rule as the Paylo app's Browse page, so a store can appear under several. Only quality-gated sellers are returned (verified, with a logo, a cover image and several live listings), ordered by relevance when there's a query and by number of live listings otherwise. Each result carries trust signals (verified, escrowProtected), location (state, area), a shopForMe flag (the store takes Shop for me errand jobs) and its storefront URL.",
   {
     query: z.string().optional().describe("Free text over name, description, category and area. Understands word forms and synonyms (errand ≈ shop for me ≈ concierge)."),
     category: z
-      .enum(["fashion", "beauty", "food-and-beverage", "home-and-living", "health", "electronics", "services"])
+      .string()
       .optional()
-      .describe("Canonical product category."),
+      .describe(`Keep stores that sell in this category: ${PLATFORM_CATEGORY_HINT}. Or 'services' for stores offering bookable services.`),
     state: z.string().optional().describe("Nigerian state slug or name, e.g. 'lagos', 'ogun', 'abuja'/'FCT'."),
     area: z.string().optional().describe("LGA/city area within a state, e.g. 'abuja-municipal'."),
     shopForMe: z.boolean().optional().describe("true keeps only stores that take Shop for me (errand/concierge) jobs."),
@@ -230,7 +329,7 @@ mcp.tool(
     const payload = await fetchFromApi<{ success: boolean; data?: { storefronts: any[]; total?: number } }>(
       "/api/gpt/storefronts",
       params
-    );
+    ).catch(asToolError);
     const storefronts = (payload.data?.storefronts || []).map((store) => ({
       ...store,
       urls: {
@@ -302,244 +401,168 @@ mcp.tool(
 
 mcp.tool(
   "search_products",
-  "Search products by query, optionally scoped to a storefront and category, with pagination. The query understands word forms (bag/bags) and searches name, description, brand and type. In results, availability.quantity is null when the store doesn't publish stock counts — treat that as unknown, never as out of stock; availability.inStock is the signal to trust.",
+  "Search products on Paylo, across every verified store or inside one. Filter by price range, the store's state or area, and stock; sort by relevance, price or newest; results are paged with real totals. The query understands word forms (bag/bags) and searches name, description, brand and type; omit it to browse. Each result carries its id (what get_cart_link takes), its handle (what get_product takes), the price a shopper pays (salePrice when marked down), its store, and platformCategory (where Paylo files it). A result with variantCount stands for several sizes or colours: call get_product to list them. availability.quantity is null when the store doesn't publish stock counts: treat that as unknown, never as out of stock; availability.inStock is the signal to trust. When truncated is true, more matched than were ranked, so narrow the search.",
   {
-    query: z.string().min(1).describe("Free text over product name and description, e.g. 'iphone 13', 'shea butter'."),
+    query: z
+      .string()
+      .optional()
+      .describe("Free text over product name, description, brand and type, e.g. 'iphone 13', 'shea butter'. Omit to browse by filters alone."),
     storefrontSlug: z.string().optional().describe("Limit results to one store by its slug (from search_storefronts). Omit to search across all verified stores."),
-    category: z.string().optional().describe("Product category name or slug to filter by (see get_categories for a store's categories)."),
-    page: z.number().int().min(1).optional().describe("Result page, starting at 1 (default 1)."),
-    limit: z.number().int().min(1).max(100).optional().describe("Results per page (1–100, default 20)."),
+    category: z
+      .string()
+      .optional()
+      .describe(`Without storefrontSlug: ${PLATFORM_CATEGORY_HINT}. With storefrontSlug: one of that store's own categories instead (get_categories for that store).`),
+    inStockOnly: z.boolean().optional().describe("true drops products that are out of stock."),
+    ...listingSearchShape,
   },
   { title: "Search products", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   async (args: any, extra: any) => {
     const source = getSource(extra);
-    const page = args.page || 1;
-    const limit = args.limit || 20;
-
-    if (args.storefrontSlug) {
-      const params = new URLSearchParams({
-        search: args.query,
-        page: String(page),
-        limit: String(limit),
-        utmSource: source,
-      });
-      if (args.category) params.set("category", args.category);
-
-      const payload = await fetchFromApi<{ success: boolean; data?: any }>(
-        `/api/gpt/catalog/${encodeURIComponent(args.storefrontSlug)}/products`,
-        params
-      );
-      const data = applyUtmToAnyUrl(payload.data || {}, source);
-      return {
-        content: [{ type: "text", text: JSON.stringify(data, null, 2) }],
-      };
-    }
-
-    // Fan out only over the strongest quality-gated stores (the endpoint sorts
-    // by live-listing count), narrowed by category when given, so cross-store
-    // search stays bounded instead of hitting every active storefront.
-    const storesParams = new URLSearchParams({ limit: "25" });
-    if (args.category) storesParams.set("category", String(args.category));
-    const storesPayload = await fetchFromApi<{ success: boolean; data?: { storefronts: Array<{ slug: string }> } }>(
-      "/api/gpt/storefronts",
-      storesParams
-    );
-    const storefronts = storesPayload.data?.storefronts || [];
-    const PER_STORE_LIMIT = 5;
-
-    const results = await Promise.all(
-      storefronts.map(async (store) => {
-        const params = new URLSearchParams({
-          search: args.query,
-          page: "1",
-          limit: String(PER_STORE_LIMIT),
-          utmSource: source,
-        });
-        if (args.category) params.set("category", args.category);
-
-        const payload = await fetchFromApi<{ success: boolean; data?: any }>(`/api/gpt/catalog/${encodeURIComponent(store.slug)}/products`, params);
-        const products = payload.data?.products || [];
-        return products.map((product: Json) => ({ ...product, storefrontSlug: store.slug }));
-      })
-    );
-
-    const products = applyUtmToAnyUrl(results.flat().slice(0, limit), source);
-
+    const path = args.storefrontSlug
+      ? `/api/gpt/catalog/${encodeURIComponent(args.storefrontSlug)}/products`
+      : "/api/gpt/products";
+    const payload = await fetchFromApi<{ success: boolean; data?: any }>(
+      path,
+      listingSearchParams(args, source, Boolean(args.storefrontSlug))
+    ).catch(asToolError);
+    const data = applyUtmToAnyUrl(payload.data || {}, source);
     return {
-      content: [
-        {
-          type: "text",
-          text: JSON.stringify(
-            {
-              products,
-              pagination: {
-                page,
-                limit,
-                total: Array.isArray(products) ? products.length : 0,
-                totalPages: 1,
-                hasMore: false,
-              },
-            },
-            null,
-            2
-          ),
-        },
-      ],
+      content: [{ type: "text", text: JSON.stringify(data, null, 2) }],
     };
   }
 );
 
 mcp.tool(
   "get_product",
-  "Get a single product by storefront slug and product slug.",
+  "Get one product in full: description, images, price, stock, the store selling it, its variants (other sizes and colours, each with its own id and price) and its options (add-on groups; a required one must be chosen on the product page before checkout). Returns the product even when it is switched off or out of stock, with availability saying so.",
   {
     storefrontSlug: z.string().min(1).describe("The store's slug, e.g. 'greybox' (from search_storefronts or a product result)."),
-    productSlug: z.string().min(1).describe("The product's slug within that store (from search_products results)."),
+    productSlug: z
+      .string()
+      .min(1)
+      .describe("Which product: its id or its handle from search_products results (the handle is also the last segment of the product page URL), or its bare slug."),
   },
   { title: "Get a product", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   async (args: any, extra: any) => {
     const source = getSource(extra);
-    const params = new URLSearchParams({ utmSource: source });
-    const payload = await fetchFromApi<{ success: boolean; data?: any }>(
-      `/api/gpt/catalog/${encodeURIComponent(args.storefrontSlug)}`,
-      params
-    );
-
-    const products: Array<Record<string, unknown>> = payload.data?.products || [];
-    const normalizedSlug = args.productSlug.toLowerCase();
-
-    const byUrl = products.find((p) => {
-      const url = typeof p?.urls === "object" && p.urls && typeof (p.urls as Json).product === "string" ? String((p.urls as Json).product) : "";
-      if (!url) return false;
-      try {
-        const pathname = new URL(url).pathname.toLowerCase();
-        return pathname.includes(`/${normalizedSlug}`);
-      } catch {
-        return url.toLowerCase().includes(normalizedSlug);
+    let payload: { success: boolean; data?: any };
+    try {
+      payload = await fetchFromApi(
+        `/api/gpt/catalog/${encodeURIComponent(args.storefrontSlug)}/products/${encodeURIComponent(args.productSlug)}`,
+        new URLSearchParams({ utmSource: source })
+      );
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 404) {
+        throw new Error(error.serverMessage || "Product not found");
       }
-    });
-
-    const fallback = byUrl
-      ? null
-      : products.find((p) => {
-          const name = String(p.name || "").toLowerCase();
-          return name.includes(normalizedSlug.replace(/-/g, " "));
-        });
-
-    const product = applyUtmToAnyUrl(byUrl || fallback, source);
-
-    if (!product) {
+      throw error;
+    }
+    if (!payload.success || !payload.data) {
       throw new Error("Product not found");
     }
 
+    const data = applyUtmToAnyUrl(payload.data, source);
     return {
-      content: [{ type: "text", text: JSON.stringify({ product }, null, 2) }],
+      content: [{ type: "text", text: JSON.stringify(data, null, 2) }],
     };
   }
 );
 
 mcp.tool(
   "search_services",
-  "Search services by query, optionally scoped to a storefront and category, with pagination.",
+  "Search bookable services on Paylo (hair, makeup, repairs, training and more), across every verified store or inside one. Filter by price range and the store's state or area; sort by relevance, price or newest; results are paged with real totals. Omit the query to browse. Each result carries its duration, booking rules, price and store. A service is booked and paid for on its own page (urls.service), where the customer picks a date and time; it cannot go in a cart link.",
   {
-    query: z.string().min(1).describe("Free text over service name and description, e.g. 'hair braiding', 'phone repair'."),
+    query: z
+      .string()
+      .optional()
+      .describe("Free text over service name and description, e.g. 'hair braiding', 'phone repair'. Omit to browse by filters alone."),
     storefrontSlug: z.string().optional().describe("Limit results to one store by its slug (from search_storefronts). Omit to search across all verified stores."),
-    category: z.string().optional().describe("Service category name or slug to filter by."),
-    page: z.number().int().min(1).optional().describe("Result page, starting at 1 (default 1)."),
-    limit: z.number().int().min(1).max(100).optional().describe("Results per page (1–100, default 20)."),
+    category: z
+      .string()
+      .optional()
+      .describe("One of a store's own categories (get_categories for that store). Only applies together with storefrontSlug."),
+    ...listingSearchShape,
   },
   { title: "Search services", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   async (args: any, extra: any) => {
     const source = getSource(extra);
-    const page = args.page || 1;
-    const limit = args.limit || 20;
+    const path = args.storefrontSlug
+      ? `/api/gpt/catalog/${encodeURIComponent(args.storefrontSlug)}/services`
+      : "/api/gpt/services";
+    const payload = await fetchFromApi<{ success: boolean; data?: any }>(
+      path,
+      listingSearchParams(args, source, Boolean(args.storefrontSlug))
+    );
+    const data = applyUtmToAnyUrl(payload.data || {}, source);
+    return {
+      content: [{ type: "text", text: JSON.stringify(data, null, 2) }],
+    };
+  }
+);
 
-    if (args.storefrontSlug) {
-      const params = new URLSearchParams({
-        search: args.query,
-        page: String(page),
-        limit: String(limit),
+mcp.tool(
+  "get_cart_link",
+  "Turn products a shopper has chosen into one link that opens a ready basket at a Paylo store. Use it when someone wants to buy: pass the store and the product ids with quantities, and give them the returned cart.url. Nothing is ordered, reserved or charged by this tool. The shopper opens the link, checks the basket and pays on Paylo, where the payment is held in escrow until the order arrives. At some stores the basket is saved as a cart: the result then carries cart.expiresAt, the link lasts 24 hours, and each call makes a new cart, so call it once when the shopper is ready to buy, not to preview. Tell the shopper when the link expires. One store per link, so make one link per store. Products only: a service is booked on its own page. Anything that could not go in the link comes back under notAdded with the reason, for example a product whose options must be chosen on its product page. Prices and stock are confirmed again at checkout, and delivery is added there.",
+  {
+    storefrontSlug: z.string().min(1).describe("The store's slug, e.g. 'greybox' (storefrontSlug on a product result)."),
+    items: z
+      .array(
+        z.object({
+          productId: z.string().min(1).describe("The product's id from search_products or get_product. For a size or colour, the id of that variant."),
+          quantity: z.number().int().min(1).max(99).optional().describe("How many (1–99, default 1)."),
+        })
+      )
+      .min(1)
+      .max(25)
+      .describe("The products to put in the basket, all from this one store (1–25)."),
+  },
+  // Not read-only: at a store with saved carts on, each call saves a new cart
+  // (no order, no stock held, no charge). Nothing is ever changed or removed.
+  { title: "Get a cart link", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  async (args: any, extra: any) => {
+    const source = getSource(extra);
+    let payload: { success: boolean; data?: any };
+    try {
+      payload = await postToApi("/api/gpt/cart", {
+        storefrontSlug: args.storefrontSlug,
+        items: args.items.map((item: any) => ({ productId: item.productId, quantity: item.quantity ?? 1 })),
         utmSource: source,
       });
-      if (args.category) params.set("category", args.category);
-
-      const payload = await fetchFromApi<{ success: boolean; data?: any }>(
-        `/api/gpt/catalog/${encodeURIComponent(args.storefrontSlug)}/services`,
-        params
-      );
-      const data = applyUtmToAnyUrl(payload.data || {}, source);
-      return {
-        content: [{ type: "text", text: JSON.stringify(data, null, 2) }],
-      };
+    } catch (error) {
+      // 400 and 404 carry a sentence worth showing (bad id, unknown store).
+      if (error instanceof ApiError && (error.status === 400 || error.status === 404) && error.serverMessage) {
+        throw new Error(error.serverMessage);
+      }
+      throw error;
+    }
+    if (!payload.success || !payload.data) {
+      throw new Error("Could not build a cart link");
     }
 
-    // Fan out only over the strongest quality-gated stores (the endpoint sorts
-    // by live-listing count), narrowed by category when given, so cross-store
-    // search stays bounded instead of hitting every active storefront.
-    const storesParams = new URLSearchParams({ limit: "25" });
-    if (args.category) storesParams.set("category", String(args.category));
-    const storesPayload = await fetchFromApi<{ success: boolean; data?: { storefronts: Array<{ slug: string }> } }>(
-      "/api/gpt/storefronts",
-      storesParams
-    );
-    const storefronts = storesPayload.data?.storefronts || [];
-    const PER_STORE_LIMIT = 5;
-
-    const results = await Promise.all(
-      storefronts.map(async (store) => {
-        const params = new URLSearchParams({
-          search: args.query,
-          page: "1",
-          limit: String(PER_STORE_LIMIT),
-          utmSource: source,
-        });
-        if (args.category) params.set("category", args.category);
-
-        const payload = await fetchFromApi<{ success: boolean; data?: any }>(`/api/gpt/catalog/${encodeURIComponent(store.slug)}/services`, params);
-        const services = payload.data?.services || [];
-        return services.map((service: Json) => ({ ...service, storefrontSlug: store.slug }));
-      })
-    );
-
-    const services = applyUtmToAnyUrl(results.flat().slice(0, limit), source);
-
+    const data = applyUtmToAnyUrl(payload.data, source);
     return {
-      content: [
-        {
-          type: "text",
-          text: JSON.stringify(
-            {
-              services,
-              pagination: {
-                page,
-                limit,
-                total: Array.isArray(services) ? services.length : 0,
-                totalPages: 1,
-                hasMore: false,
-              },
-            },
-            null,
-            2
-          ),
-        },
-      ],
+      content: [{ type: "text", text: JSON.stringify(data, null, 2) }],
     };
   }
 );
 
 mcp.tool(
   "get_categories",
-  "Get categories for a storefront slug.",
+  "List categories. With no store: what can be bought on Paylo right now, as the app's Browse page shows it, each category with how many stores and items it holds, its image and its sub-categories. Every slug returned works as the category filter on search_products and search_storefronts. With a storefrontSlug: that one store's own categories, for filtering a search inside it.",
   {
-    storefrontSlug: z.string().min(1).describe("The store's slug, e.g. 'greybox' (from search_storefronts)."),
+    storefrontSlug: z
+      .string()
+      .optional()
+      .describe("A store's slug, e.g. 'greybox', to get that store's own categories. Omit for Paylo's browse categories."),
   },
-  { title: "Get a store's categories", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  { title: "Get categories", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   async (args: any, extra: any) => {
     const source = getSource(extra);
-    const params = new URLSearchParams({ utmSource: source });
     const payload = await fetchFromApi<{ success: boolean; data?: any }>(
-      `/api/gpt/catalog/${encodeURIComponent(args.storefrontSlug)}/categories`,
-      params
+      args.storefrontSlug
+        ? `/api/gpt/catalog/${encodeURIComponent(args.storefrontSlug)}/categories`
+        : "/api/gpt/categories",
+      new URLSearchParams({ utmSource: source })
     );
 
     const data = applyUtmToAnyUrl(payload.data || {}, source);
@@ -945,15 +968,16 @@ export function startServer(): void {
       name: "Paylo",
       version: "1.0.0",
       description:
-        "Paylo is a Nigerian commerce platform: verified sellers, escrow-protected payments. Search storefronts, products and services, explain Paylo for sellers (fees, Instagram/WhatsApp import, custom domains), and mint one-tap seller signup links.",
+        "Paylo is a Nigerian commerce platform: verified sellers, escrow-protected payments. Search storefronts, products and services across every store, hand a shopper a ready basket to pay for on Paylo, explain Paylo for sellers (fees, Instagram/WhatsApp import, custom domains), and mint one-tap seller signup links.",
       url: `https://mcp.usepaylo.com`,
       tools: [
         { name: "search_storefronts", description: "Search active Paylo storefronts by name, keyword, or category" },
         { name: "get_storefront", description: "Get full catalog summary and stats for a storefront by slug" },
-        { name: "search_products", description: "Search products across all stores or within a specific storefront" },
-        { name: "get_product", description: "Get details for a single product by storefront slug and product slug" },
-        { name: "search_services", description: "Search services across all stores or within a specific storefront" },
-        { name: "get_categories", description: "List categories available within a storefront" },
+        { name: "search_products", description: "Search products across all stores or within one, with price, location and stock filters" },
+        { name: "get_product", description: "Get one product in full, with its variants and options" },
+        { name: "search_services", description: "Search bookable services across all stores or within one, with price and location filters" },
+        { name: "get_cart_link", description: "Turn chosen products into a link to a ready basket; nothing is ordered or charged until the shopper pays on Paylo" },
+        { name: "get_categories", description: "List Paylo's browse categories with store and item counts, or one store's own categories" },
         { name: "get_wishlist", description: "Get a public wishlist by share link or token, with item funding progress" },
         { name: "get_changelog", description: "Explain Paylo's features from the platform changelog (filter by audience, status, date, or text)" },
         { name: "search_guides", description: "Search Paylo's own guides and comparison articles (summaries and links, never the article body)" },

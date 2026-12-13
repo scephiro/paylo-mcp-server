@@ -4,6 +4,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import {
   createPayloServer,
+  CartLinkLimits,
   sanitizeClientName,
   withAIUTM,
   SERVER_INSTRUCTIONS,
@@ -39,8 +40,8 @@ afterEach(() => {
   globalThis.fetch = realFetch;
 });
 
-async function connect(source = "test-client") {
-  const server = createPayloServer({ resolveSource: () => source });
+async function connect(source = "test-client", cartLinkLimits = new CartLinkLimits()) {
+  const server = createPayloServer({ resolveSource: () => source, cartLinkLimits });
   const client = new Client({ name: "paylo-mcp-tests", version: "0.0.0" });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
@@ -469,6 +470,39 @@ describe("get_cart_link", () => {
     });
     assert.equal(result.isError, true);
     assert.match(resultText(result), /Quantity must be a whole number/);
+  });
+
+  test("stops a session that asks for too many links, before calling the backend", async () => {
+    fetchResponse = { success: true, data: { cart: { url: "https://usepaylo.com/ada-store/cart/basket", lines: [] }, notAdded: [] } };
+    const { client } = await connect("claude", new CartLinkLimits({ perSession: 2 }));
+    const call = () => client.callTool({ name: "get_cart_link", arguments: { storefrontSlug: "ada-store", items: [{ productId }] } });
+
+    assert.notEqual((await call()).isError, true);
+    assert.notEqual((await call()).isError, true);
+    const third = await call();
+    assert.equal(third.isError, true);
+    assert.match(resultText(third), /Too many cart links in a short time\. Try again in 10 minutes/);
+    assert.equal(fetchCalls.length, 2, "a refused call never reaches the backend");
+  });
+
+  test("refusals are not counted against the session", () => {
+    const limits = new CartLinkLimits({ perSession: 1 });
+    const start = 1_000_000;
+    assert.equal(limits.take("s1", start), null);
+    assert.match(limits.take("s1", start + 1_000) ?? "", /Too many/);
+    assert.match(limits.take("s1", start + 9 * 60_000) ?? "", /Try again in a minute/);
+    // Ten minutes after the one call that went through, the session is free again.
+    assert.equal(limits.take("s1", start + 10 * 60_000 + 1), null);
+  });
+
+  test("the server-wide ceiling holds across sessions", () => {
+    const limits = new CartLinkLimits({ perSession: 5, overallPerHour: 3 });
+    const now = 1_000_000;
+    assert.equal(limits.take("a", now), null);
+    assert.equal(limits.take("b", now), null);
+    assert.equal(limits.take("c", now), null);
+    assert.match(limits.take("d", now) ?? "", /Paylo is making a lot of cart links right now\. Try again in 60 minutes/);
+    assert.equal(limits.take("d", now + 60 * 60_000 + 1), null);
   });
 
   test("refuses an empty basket before calling the backend", async () => {

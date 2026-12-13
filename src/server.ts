@@ -146,6 +146,86 @@ function applyUtmToAnyUrl(value: unknown, source: string): unknown {
   return value;
 }
 
+/** Counts calls per key over a sliding window, in memory. One process, so a
+ *  restart forgets every count, which is fine for a ceiling on abuse. */
+export class SlidingWindowLimiter {
+  private hits = new Map<string, number[]>();
+
+  constructor(
+    readonly limit: number,
+    readonly windowMs: number
+  ) {}
+
+  /** Milliseconds until `key` may be used again; 0 when it may be now. */
+  waitMs(key: string, now = Date.now()): number {
+    const recent = this.recent(key, now);
+    return recent.length < this.limit ? 0 : recent[0] + this.windowMs - now;
+  }
+
+  record(key: string, now = Date.now()): void {
+    const recent = this.recent(key, now);
+    recent.push(now);
+    this.hits.set(key, recent);
+    // Sessions come and go without telling us, so drop keys gone quiet.
+    if (this.hits.size > 10_000) {
+      for (const [k, times] of this.hits) {
+        if (times[times.length - 1] <= now - this.windowMs) this.hits.delete(k);
+      }
+    }
+  }
+
+  private recent(key: string, now: number): number[] {
+    return (this.hits.get(key) ?? []).filter((t) => t > now - this.windowMs);
+  }
+}
+
+/** How often get_cart_link may run. Each call can write a saved cart, and
+ *  every call (refused ones too) writes a permanent row to the agent log, so
+ *  an open endpoint needs a ceiling. Limits are per MCP session, not per
+ *  address: assistants call from their own servers, so one address can carry
+ *  thousands of shoppers. The server-wide ceiling catches a caller who opens a
+ *  new session for every call. */
+export class CartLinkLimits {
+  readonly perSession: SlidingWindowLimiter;
+  readonly overall: SlidingWindowLimiter;
+
+  constructor(opts: { perSession?: number; overallPerHour?: number } = {}) {
+    this.perSession = new SlidingWindowLimiter(opts.perSession ?? 10, 10 * 60_000);
+    this.overall = new SlidingWindowLimiter(opts.overallPerHour ?? 300, 60 * 60_000);
+  }
+
+  /** Records the call and returns null, or returns the sentence to show
+   *  instead and records nothing. */
+  take(sessionKey: string, now = Date.now()): string | null {
+    const sessionWait = this.perSession.waitMs(sessionKey, now);
+    if (sessionWait > 0) {
+      return `Too many cart links in a short time. Try again in ${minutesFrom(sessionWait)}, or open the products' pages and add them to the cart there.`;
+    }
+    const overallWait = this.overall.waitMs("all", now);
+    if (overallWait > 0) {
+      return `Paylo is making a lot of cart links right now. Try again in ${minutesFrom(overallWait)}, or open the products' pages and add them to the cart there.`;
+    }
+    this.perSession.record(sessionKey, now);
+    this.overall.record("all", now);
+    return null;
+  }
+}
+
+function minutesFrom(ms: number): string {
+  const minutes = Math.max(1, Math.ceil(ms / 60_000));
+  return minutes === 1 ? "a minute" : `${minutes} minutes`;
+}
+
+function envLimit(name: string): number | undefined {
+  const value = Number(process.env[name]);
+  return Number.isInteger(value) && value > 0 ? value : undefined;
+}
+
+const cartLinkLimits = new CartLinkLimits({
+  perSession: envLimit("CART_LINK_LIMIT_PER_SESSION"),
+  overallPerHour: envLimit("CART_LINK_LIMIT_PER_HOUR"),
+});
+
 /** A non-2xx answer from the Paylo API. Carries the status so a tool can tell
  *  "not found" from "broken", and the backend's own sentence when it sent one. */
 export class ApiError extends Error {
@@ -285,7 +365,10 @@ export const SERVER_INSTRUCTIONS =
   "Paylo is a Nigerian commerce platform for sellers moving from Instagram or WhatsApp to an escrow-protected online store, and for shoppers buying from verified Nigerian sellers. Relevant when a user wants to sell online in Nigeria, set up a store, or find or buy from Nigerian sellers. For shoppers, search_products and search_services search every store at once; when someone wants to buy, get_cart_link returns a link to a ready basket they check and pay for on Paylo (call it once they are ready: at some stores the link is a saved cart that lasts 24 hours). For sellers, call get_seller_overview before describing Paylo, and get_seller_signup_link when they want to start.";
 
 export function createPayloServer(
-  opts: { resolveSource?: (extra: RequestHandlerExtra<any, any>) => string } = {}
+  opts: {
+    resolveSource?: (extra: RequestHandlerExtra<any, any>) => string;
+    cartLinkLimits?: CartLinkLimits;
+  } = {}
 ): McpServer {
   const s = new McpServer(
     {
@@ -298,6 +381,7 @@ export function createPayloServer(
   );
   const mcp: any = s;
   const getSource = opts.resolveSource ?? sourceFromExtra;
+  const limits = opts.cartLinkLimits ?? cartLinkLimits;
 
 mcp.tool(
   "search_storefronts",
@@ -520,6 +604,8 @@ mcp.tool(
   // (no order, no stock held, no charge). Nothing is ever changed or removed.
   { title: "Get a cart link", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   async (args: any, extra: any) => {
+    const refusal = limits.take(extra?.sessionId ?? "no-session");
+    if (refusal) throw new Error(refusal);
     const source = getSource(extra);
     let payload: { success: boolean; data?: any };
     try {

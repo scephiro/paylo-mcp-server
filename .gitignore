@@ -57,3 +57,4 @@ scripts/
 
 # Keep example config public (override)
 !.cursor/mcp.example.json
+AGENTS.md

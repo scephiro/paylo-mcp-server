@@ -5,6 +5,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import {
   createPayloServer,
   CartLinkLimits,
+  guideSlug,
   sanitizeClientName,
   withAIUTM,
   SERVER_INSTRUCTIONS,
@@ -106,6 +107,7 @@ describe("tool list", () => {
       "get_wishlist",
       "get_changelog",
       "search_guides",
+      "get_guide",
     ]) {
       assert.ok(names.includes(expected), `${expected} missing`);
     }
@@ -114,7 +116,7 @@ describe("tool list", () => {
   test("every tool has a title and honest annotations (Connectors Directory)", async () => {
     const { client } = await connect();
     const { tools } = await client.listTools();
-    assert.equal(tools.length, 12);
+    assert.equal(tools.length, 13);
     for (const tool of tools) {
       assert.ok(tool.annotations?.title, `${tool.name} missing title`);
       // get_cart_link is the one tool that can write: at a store with saved
@@ -535,6 +537,57 @@ describe("search_guides", () => {
     assert.equal(url.searchParams.get("q"), "escrow");
     assert.equal(url.searchParams.get("limit"), "3");
     assert.match(resultText(result), /utm_source=claude/);
+  });
+});
+
+describe("get_guide", () => {
+  test("reads a guide by slug: details tagged, article as its own text", async () => {
+    fetchResponse = {
+      success: true,
+      data: {
+        guide: {
+          slug: "pay-on-delivery-nigeria",
+          title: "Pay on Delivery, Done Right",
+          url: "https://usepaylo.com/blog/pay-on-delivery-nigeria",
+          text: "## How it works\n\nYou pay in the app at the door. See [escrow](https://usepaylo.com/blog/escrow-payments-nigeria).",
+        },
+      },
+    };
+    const { client } = await connect("claude");
+    const result: any = await client.callTool({ name: "get_guide", arguments: { guide: "pay-on-delivery-nigeria" } });
+
+    assert.equal(new URL(fetchCalls[0]).pathname, "/api/gpt/guides/pay-on-delivery-nigeria");
+    const about = JSON.parse(result.content[0].text);
+    assert.equal(about.title, "Pay on Delivery, Done Right");
+    assert.equal(new URL(about.url).searchParams.get("utm_source"), "claude");
+    assert.equal(about.text, undefined, "the article is not repeated inside the details");
+    assert.match(result.content[1].text, /^## How it works/);
+  });
+
+  test("takes a blog link as well as a slug", async () => {
+    fetchResponse = { success: true, data: { guide: { title: "x", url: "https://usepaylo.com/blog/shop-for-me-nigeria", text: "t" } } };
+    const { client } = await connect();
+    await client.callTool({ name: "get_guide", arguments: { guide: "https://usepaylo.com/blog/Shop-For-Me-Nigeria?utm_source=x#faq" } });
+    assert.equal(new URL(fetchCalls[0]).pathname, "/api/gpt/guides/shop-for-me-nigeria");
+  });
+
+  test("a guide that is not published comes back as the backend's sentence", async () => {
+    fetchStatus = 404;
+    fetchResponse = { success: false, error: { code: "GUIDE_NOT_FOUND", message: "No published guide has that name. Use search_guides to find one." } };
+    const { client } = await connect();
+    const result = await client.callTool({ name: "get_guide", arguments: { guide: "shop-for-me-rules-nigeria" } });
+    assert.equal(result.isError, true);
+    assert.match(resultText(result), /No published guide has that name/);
+  });
+
+  test("anything that is not a slug never reaches the API", async () => {
+    assert.equal(guideSlug("../../api/gpt/cart"), null);
+    assert.equal(guideSlug("pay on delivery"), null);
+    assert.equal(guideSlug("https://usepaylo.com/blog/escrow-payments-nigeria"), "escrow-payments-nigeria");
+    const { client } = await connect();
+    const result = await client.callTool({ name: "get_guide", arguments: { guide: "%2e%2e%2fapi" } });
+    assert.equal(result.isError, true);
+    assert.equal(fetchCalls.length, 0);
   });
 });
 

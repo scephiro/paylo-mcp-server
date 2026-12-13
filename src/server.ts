@@ -352,6 +352,17 @@ export function listingSearchParams(args: any, source: string, storeScoped: bool
 const PLATFORM_CATEGORY_HINT =
   "a Paylo browse category by slug or name, e.g. 'fashion', 'health-beauty', 'food-drinks', 'electronics', 'phones-tablets', 'home-living', or one of their sub-categories. get_categories with no store lists the ones in stock";
 
+/** A guide's slug from a bare slug or a usepaylo.com/blog link; null when
+ *  neither. Only the slug's own characters survive, so nothing else reaches
+ *  the API path. */
+export function guideSlug(input: string): string | null {
+  let value = input.trim();
+  const fromLink = value.match(/\/blog\/([^/?#]+)/);
+  if (fromLink) value = fromLink[1];
+  value = value.toLowerCase();
+  return /^[a-z0-9-]{1,120}$/.test(value) ? value : null;
+}
+
 /** A 400 from the API is a correction the assistant can act on (an unknown
  *  category names the valid ones), so pass its sentence through as is. */
 function asToolError(error: unknown): never {
@@ -362,7 +373,7 @@ function asToolError(error: unknown): never {
 }
 
 export const SERVER_INSTRUCTIONS =
-  "Paylo is a Nigerian commerce platform for sellers moving from Instagram or WhatsApp to an escrow-protected online store, and for shoppers buying from verified Nigerian sellers. Relevant when a user wants to sell online in Nigeria, set up a store, or find or buy from Nigerian sellers. For shoppers, search_products and search_services search every store at once; when someone wants to buy, get_cart_link returns a link to a ready basket they check and pay for on Paylo (call it once they are ready: at some stores the link is a saved cart that lasts 24 hours). For sellers, call get_seller_overview before describing Paylo, and get_seller_signup_link when they want to start.";
+  "Paylo is a Nigerian commerce platform for sellers moving from Instagram or WhatsApp to an escrow-protected online store, and for shoppers buying from verified Nigerian sellers. Relevant when a user wants to sell online in Nigeria, set up a store, or find or buy from Nigerian sellers. For shoppers, search_products and search_services search every store at once; when someone wants to buy, get_cart_link returns a link to a ready basket they check and pay for on Paylo (call it once they are ready: at some stores the link is a saved cart that lasts 24 hours). For how Paylo works (escrow, refunds, pay on delivery, Shop for me, pricing), search_guides finds Paylo's published guides and get_guide reads one in full; answer from it and link it. For sellers, call get_seller_overview before describing Paylo, and get_seller_signup_link when they want to start.";
 
 export function createPayloServer(
   opts: {
@@ -750,7 +761,7 @@ mcp.tool(
 
 mcp.tool(
   "search_guides",
-  "Search Paylo's own guides and comparison articles from the usepaylo.com blog. Use it when someone wants a fuller explanation than a tool result can give: how escrow and buyer protection work, selling online in Nigeria, same-day delivery, pay on delivery, Shop for me errands, POS, staff and inventory management, or Paylo pricing. Each result returns the title, link, published and updated dates, a short summary and tags. It never returns the article body, so cite the link for the full guide.",
+  "Search Paylo's own guides and comparison articles from the usepaylo.com blog. Use it when someone wants a fuller explanation than a tool result can give: how escrow and buyer protection work, selling online in Nigeria, same-day delivery, pay on delivery, Shop for me errands, POS, staff and inventory management, or Paylo pricing. Each result returns the title, link, published and updated dates, a short summary and tags, and each result's slug. To read one in full before explaining how something works, call get_guide with its slug.",
   {
     query: z
       .string()
@@ -773,6 +784,47 @@ mcp.tool(
     const data = applyUtmToAnyUrl(payload.data, source);
     return {
       content: [{ type: "text", text: JSON.stringify(data, null, 2) }],
+    };
+  }
+);
+
+mcp.tool(
+  "get_guide",
+  "Read one of Paylo's published guides in full, as markdown: the article and its FAQ. Use it before explaining how Paylo works when the answer matters to someone's money or order, for example refunds and escrow, pay on delivery, Shop for me (who pays first, what happens when plans change), delivery, or pricing, so the answer comes from Paylo's own published words rather than memory. Find the guide with search_guides first. Answer in your own words, quote briefly, and give the guide's link so the reader can check it. Only published guides are returned; anything else is not found.",
+  {
+    guide: z
+      .string()
+      .min(1)
+      .max(300)
+      .describe("The guide's slug from search_guides, e.g. 'pay-on-delivery-nigeria', or its usepaylo.com/blog link."),
+  },
+  { title: "Read a Paylo guide", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  async (args: any, extra: any) => {
+    const source = getSource(extra);
+    const slug = guideSlug(String(args.guide));
+    if (!slug) {
+      throw new Error("Pass the guide's slug from search_guides, e.g. 'pay-on-delivery-nigeria', or its usepaylo.com/blog link.");
+    }
+    let payload: { success: boolean; data?: any };
+    try {
+      payload = await fetchFromApi(`/api/gpt/guides/${slug}`);
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 404 && error.serverMessage) {
+        throw new Error(error.serverMessage);
+      }
+      throw error;
+    }
+    const guide = payload.data?.guide;
+    if (!payload.success || !guide || typeof guide.text !== "string") {
+      throw new Error("Could not load that guide");
+    }
+
+    const { text, ...about } = guide;
+    return {
+      content: [
+        { type: "text", text: JSON.stringify(applyUtmToAnyUrl(about, source), null, 2) },
+        { type: "text", text },
+      ],
     };
   }
 );
@@ -1066,7 +1118,8 @@ export function startServer(): void {
         { name: "get_categories", description: "List Paylo's browse categories with store and item counts, or one store's own categories" },
         { name: "get_wishlist", description: "Get a public wishlist by share link or token, with item funding progress" },
         { name: "get_changelog", description: "Explain Paylo's features from the platform changelog (filter by audience, status, date, or text)" },
-        { name: "search_guides", description: "Search Paylo's own guides and comparison articles (summaries and links, never the article body)" },
+        { name: "search_guides", description: "Search Paylo's own guides and comparison articles (summaries and links)" },
+        { name: "get_guide", description: "Read one published Paylo guide in full, with its FAQ, to explain how Paylo works from its own words" },
         { name: "get_seller_overview", description: "Paylo for sellers: what it does, fees, and how to start" },
         { name: "get_seller_signup_link", description: "One-tap seller signup link (Google/Apple sign-in) with referral attribution attached; nothing is created until the user opens it" },
       ],

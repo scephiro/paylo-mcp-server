@@ -9,7 +9,12 @@ import {
   sanitizeClientName,
   withAIUTM,
   SERVER_INSTRUCTIONS,
+  locationNote,
+  CART_DELIVERY_CHECK,
+  PRODUCTS_VIEW_URI,
+  VIEW_CSP,
 } from "../src/server.js";
+import { BasketStore, BASKET_LIMITS } from "../src/basket.js";
 
 // ---------------------------------------------------------------------------
 // Harness: in-memory client<->server pair with a mocked backend fetch.
@@ -116,12 +121,13 @@ describe("tool list", () => {
   test("every tool has a title and honest annotations (Connectors Directory)", async () => {
     const { client } = await connect();
     const { tools } = await client.listTools();
-    assert.equal(tools.length, 13);
+    assert.equal(tools.length, 15);
+    // get_cart_link can write (it saves a cart), and basket_set_item changes the shopping view's basket.
+    // Everything else only reads.
+    const writers = new Set(["get_cart_link", "basket_set_item"]);
     for (const tool of tools) {
       assert.ok(tool.annotations?.title, `${tool.name} missing title`);
-      // get_cart_link is the one tool that can write: at a store with saved
-      // carts on, it saves a cart. Everything else only reads.
-      assert.equal(tool.annotations?.readOnlyHint, tool.name !== "get_cart_link", `${tool.name} has the wrong readOnlyHint`);
+      assert.equal(tool.annotations?.readOnlyHint, !writers.has(tool.name), `${tool.name} has the wrong readOnlyHint`);
       assert.equal(tool.annotations?.destructiveHint, false, `${tool.name} missing destructiveHint`);
     }
   });
@@ -611,5 +617,226 @@ describe("link tagging", () => {
     assert.equal(tagged.searchParams.get("utm_medium"), "ai_recommendation");
     assert.equal(tagged.searchParams.get("utm_campaign"), "mcp_referral");
     assert.equal(tagged.searchParams.get("ref"), "A");
+  });
+});
+
+
+// ---------------------------------------------------------------------------
+// Shopper location: Paylo can't see it, so assistants are told to get it
+// (founder request 2026-12-14, after a Bwari shopper was shown an Abuja
+// Municipal bakery by a nationwide search).
+// ---------------------------------------------------------------------------
+
+describe("shopper location", () => {
+  test("the server instructions ask for the shopper's state and area, never an exact address", () => {
+    assert.match(SERVER_INSTRUCTIONS, /know the shopper's Nigerian state and area/);
+    assert.match(SERVER_INSTRUCTIONS, /your own location capability at city or area level/);
+    assert.match(SERVER_INSTRUCTIONS, /Never send an exact address or coordinates/);
+  });
+
+  test("a nationwide product search says the location is missing, at the top of the result", async () => {
+    fetchResponse = { success: true, data: { products: [{ id: "p1" }], pagination: {} } };
+    const { client } = await connect();
+    const result = await client.callTool({ name: "search_products", arguments: { query: "donut" } });
+    const text = resultText(result);
+    const body = JSON.parse(text);
+    assert.match(body.locationNote, /location was not given/);
+    assert.match(body.locationNote, /deliver to the shopper/);
+    assert.equal(Object.keys(body)[0], "locationNote", "read before the results");
+    assert.deepEqual(body.products, [{ id: "p1" }], "results unchanged");
+  });
+
+  test("an area search that finds nothing says to widen to the state", async () => {
+    fetchResponse = { success: true, data: { products: [], pagination: { total: 0 } } };
+    const { client } = await connect();
+    const result = await client.callTool({
+      name: "search_products",
+      arguments: { query: "donut", state: "FCT", area: "bwari" },
+    });
+    const body = JSON.parse(resultText(result));
+    assert.match(body.locationNote, /Nothing matched in the area 'bwari'/);
+    assert.match(body.locationNote, /state 'FCT' and no area/);
+  });
+
+  test("a located search with results carries no note", async () => {
+    fetchResponse = { success: true, data: { products: [{ id: "p1" }], pagination: {} } };
+    const { client } = await connect();
+    const result = await client.callTool({ name: "search_products", arguments: { query: "donut", state: "FCT" } });
+    assert.equal(JSON.parse(resultText(result)).locationNote, undefined);
+  });
+
+  test("inside one store there is no note", () => {
+    assert.equal(locationNote({ storefrontSlug: "dailycravings1" }, { products: [] }, "products"), undefined);
+  });
+
+  test("services get the same note, worded for a service", async () => {
+    fetchResponse = { success: true, data: { services: [], pagination: {} } };
+    const { client } = await connect();
+    const result = await client.callTool({ name: "search_services", arguments: { query: "braids" } });
+    const body = JSON.parse(resultText(result));
+    assert.match(body.locationNote, /do this for the shopper where they are/);
+  });
+
+  test("every cart link carries the delivery check", async () => {
+    fetchResponse = {
+      success: true,
+      data: { cart: { url: "https://usepaylo.com/dailycravings1/c/abc", itemCount: 4 }, notAdded: [] },
+    };
+    const { client } = await connect();
+    const result = await client.callTool({
+      name: "get_cart_link",
+      arguments: { storefrontSlug: "dailycravings1", items: [{ productId: "p1", quantity: 4 }] },
+    });
+    const body = JSON.parse(resultText(result));
+    assert.equal(body.deliveryCheck, CART_DELIVERY_CHECK);
+    assert.equal(body.cart.itemCount, 4, "cart unchanged");
+  });
+});
+
+
+// ---------------------------------------------------------------------------
+// Product carousel (MCP Apps): search_products draws as cards with photos in
+// hosts that support MCP Apps (founder request 2026-12-14: results came back
+// with image URLs that Claude could only show as text).
+// ---------------------------------------------------------------------------
+
+describe("product carousel view", () => {
+  test("search_products points at the carousel view, in the current and the legacy form", async () => {
+    const { client } = await connect();
+    const { tools } = await client.listTools();
+    const tool = tools.find((t) => t.name === "search_products") as any;
+    assert.equal(tool._meta?.ui?.resourceUri, PRODUCTS_VIEW_URI);
+    assert.equal(tool._meta?.["ui/resourceUri"], PRODUCTS_VIEW_URI);
+  });
+
+  test("only search_products and the view's own basket tools carry the view", async () => {
+    const { client } = await connect();
+    const { tools } = await client.listTools();
+    const withView = tools.filter((t: any) => t._meta?.ui).map((t) => t.name).sort();
+    assert.deepEqual(withView, ["basket_set_item", "basket_view", "search_products"]);
+  });
+
+  test("the basket tools are for the view only, never the assistant", async () => {
+    const { client } = await connect();
+    const { tools } = await client.listTools();
+    for (const name of ["basket_view", "basket_set_item"]) {
+      const tool = tools.find((t) => t.name === name) as any;
+      assert.deepEqual(tool._meta?.ui?.visibility, ["app"], `${name} must be app-only`);
+    }
+    const search = tools.find((t) => t.name === "search_products") as any;
+    assert.equal(search._meta?.ui?.visibility, undefined, "search_products stays visible to the assistant");
+  });
+
+  test("the view is a listed resource with the MCP Apps type and an image allowance for Paylo's CDN", async () => {
+    const { client } = await connect();
+    const { resources } = await client.listResources();
+    const listed = resources.find((r) => r.uri === PRODUCTS_VIEW_URI) as any;
+    assert.ok(listed, "view resource is listed");
+    assert.deepEqual(listed._meta?.ui?.csp, VIEW_CSP);
+
+    const read = await client.readResource({ uri: PRODUCTS_VIEW_URI });
+    const content = read.contents[0] as any;
+    assert.equal(content.mimeType, "text/html;profile=mcp-app");
+    assert.match(content.text, /<html/i);
+    assert.deepEqual(content._meta?.ui?.csp, VIEW_CSP);
+    assert.ok(VIEW_CSP.resourceDomains.includes("https://edge.usepaylo.com"));
+  });
+
+  test("the built view carries its script, not the template placeholder", async () => {
+    const { client } = await connect();
+    const read = await client.readResource({ uri: PRODUCTS_VIEW_URI });
+    const html = (read.contents[0] as any).text as string;
+    assert.doesNotMatch(html, /__PRODUCTS_VIEW_JS__/, "the view is not built: run npm run build before npm test");
+    const script = html.slice(html.indexOf('<script type="module">'), html.lastIndexOf("</script>"));
+    assert.ok(script.length > 10_000, "the built view inlines its script");
+  });
+
+  test("product photos keep their bare URL; product and store pages keep their tracking tags", async () => {
+    const img = "https://edge.usepaylo.com/storage/v1/object/public/storefront-images/a.jpg";
+    fetchResponse = {
+      success: true,
+      data: {
+        products: [
+          {
+            id: "p1",
+            images: [img],
+            urls: { product: "https://usepaylo.com/s/product/p1", storefront: "https://usepaylo.com/s" },
+            store: { slug: "s", url: "https://usepaylo.com/s", logo: "https://edge.usepaylo.com/l.png" },
+          },
+        ],
+        pagination: {},
+      },
+    };
+    const { client } = await connect("claude-ai");
+    const result = await client.callTool({ name: "search_products", arguments: { query: "honey", state: "abuja" } });
+    const body = JSON.parse(resultText(result));
+    const p = body.products[0];
+    assert.equal(p.images[0], img);
+    assert.equal(p.store.logo, "https://edge.usepaylo.com/l.png");
+    assert.equal(new URL(p.urls.product).searchParams.get("utm_source"), "claude-ai");
+    assert.equal(new URL(p.store.url).searchParams.get("utm_campaign"), "mcp_referral");
+  });
+});
+
+
+// ---------------------------------------------------------------------------
+// Shopping view basket: one per session, grouped by store, with a total.
+// ---------------------------------------------------------------------------
+
+describe("shopping view basket", () => {
+  const honey = {
+    productId: "6665DE89-d5ef-46fd-8c7e-0a868faef6fa",
+    storefrontSlug: "alizan-grandeur-enterprises",
+    name: "100% Organic Honey",
+    unitKobo: 800000,
+    storeName: "Alizan Grandeur Enterprises",
+    storeArea: "Bwari",
+    storeState: "Abuja",
+  };
+  const dress = { productId: "44a851ac", storefrontSlug: "monikk", name: "Floral Cute Dress", variantLabel: "8\u201d", unitKobo: 2000000, storeName: "MONIKK" };
+
+  test("adding, changing and removing products keeps a running total, grouped by store", async () => {
+    const baskets = new BasketStore();
+    const server = createPayloServer({ resolveSource: () => "t", baskets });
+    const client = new Client({ name: "t", version: "0" });
+    const [ct, st] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(st), client.connect(ct)]);
+    const call = async (name: string, args: any = {}) => JSON.parse(resultText(await client.callTool({ name, arguments: args }))).basket;
+
+    assert.equal((await call("basket_view")).itemCount, 0);
+    await call("basket_set_item", { ...honey, quantity: 2 });
+    let basket = await call("basket_set_item", { ...dress, quantity: 1 });
+    assert.equal(basket.itemCount, 3);
+    assert.equal(basket.totalKobo, 2 * 800000 + 2000000);
+    assert.equal(basket.totalFormatted, "\u20a636,000");
+    assert.deepEqual(basket.stores.map((st: any) => st.storefrontSlug), ["alizan-grandeur-enterprises", "monikk"]);
+    assert.equal(basket.stores[0].subtotalFormatted, "\u20a616,000");
+    assert.equal(basket.stores[0].storeArea, "Bwari");
+
+    // Same product, different case of id: one line, new quantity.
+    basket = await call("basket_set_item", { ...honey, productId: honey.productId.toLowerCase(), quantity: 3 });
+    assert.equal(basket.stores[0].lines.length, 1);
+    assert.equal(basket.stores[0].lines[0].quantity, 3);
+
+    basket = await call("basket_set_item", { productId: honey.productId, storefrontSlug: honey.storefrontSlug, quantity: 0 });
+    assert.deepEqual(basket.stores.map((st: any) => st.storefrontSlug), ["monikk"]);
+    assert.equal(basket.itemCount, 1);
+  });
+
+  test("baskets are kept apart per session and empty after a day", () => {
+    let now = 0;
+    const store = new BasketStore(() => now);
+    store.set("a", { ...honey, quantity: 1 });
+    assert.equal(store.view("b").itemCount, 0);
+    assert.equal(store.view("a").itemCount, 1);
+    now = BASKET_LIMITS.ttlMs + 1;
+    assert.equal(store.view("a").itemCount, 0);
+  });
+
+  test("one store holds at most 25 different products", () => {
+    const store = new BasketStore();
+    for (let i = 0; i < BASKET_LIMITS.linesPerStore; i++) assert.equal(store.set("a", { productId: `p${i}`, storefrontSlug: "s", quantity: 1 }), null);
+    assert.match(store.set("a", { productId: "one-more", storefrontSlug: "s", quantity: 1 }) ?? "", /Check out this store first/);
+    assert.equal(store.set("a", { productId: "p0", storefrontSlug: "s", quantity: 5 }), null, "changing a line already in is fine");
   });
 });

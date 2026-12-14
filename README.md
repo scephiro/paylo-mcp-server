@@ -26,8 +26,8 @@ It speaks Streamable HTTP at `/` and `/mcp`, with legacy SSE at `/sse`. No accou
 
 ## Safety and data
 
-- **Reads public data, with one exception.** Every tool but `get_cart_link` only reads public Paylo data. No tool can sign in to an account, place orders, take payments or move money.
-- **Buying is the shopper's own action.** `get_cart_link` only returns a link. It never places an order, holds stock or charges anyone. At a store that has saved carts switched on, the basket is saved as a cart that expires after 24 hours, recorded against the assistant that asked; everywhere else nothing is written. Either way the shopper opens the link, checks the basket and pays through Paylo's normal checkout. Cart links are limited to 10 per session every 10 minutes.
+- **Reads public data, with two exceptions.** `get_cart_link` saves a cart (below), and in assistants that can show it, the Paylo shopping view keeps a basket for the conversation, in memory only, through `basket_set_item`. Every other tool only reads public Paylo data. No tool can sign in to an account, place orders, take payments or move money.
+- **Buying is the shopper's own action.** `get_cart_link` only returns a link. It never places an order, holds stock or charges anyone. The basket is saved as a cart that expires after 24 hours, recorded against the assistant that asked. If a cart can't be saved, the link carries the basket itself and nothing is written. Either way the shopper opens the link, checks the basket and pays through Paylo's normal checkout. Cart links are limited to 10 per session every 10 minutes.
 - **Signup is the user's own action.** `get_seller_signup_link` only returns a link. Nothing is created until the user opens it, ticks the box to accept Paylo's [Terms of Service](https://usepaylo.com/terms-of-service) themselves and picks a Google or Apple account. Identity verification (KYC) happens later in the Paylo Business app, never through the assistant.
 - **No credentials.** The connector never asks for passwords, card details or ID documents.
 - **Seller-written content.** Store names, descriptions and product text are written by sellers and returned as data.

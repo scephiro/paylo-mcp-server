@@ -11,6 +11,8 @@ import { readFileSync } from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
 import { z } from "zod";
+import { registerAppResource, registerAppTool, RESOURCE_MIME_TYPE, RESOURCE_URI_META_KEY } from "@modelcontextprotocol/ext-apps/server";
+import { BasketStore, BASKET_LIMITS } from "./basket.js";
 
 dotenv.config();
 
@@ -122,7 +124,13 @@ export function withAIUTM(url: string, source: string): string {
   return u.toString();
 }
 
-function applyUtmToAnyUrl(value: unknown, source: string): unknown {
+/** Keys whose URLs are pictures, not pages. Tracking tags on an image URL do
+ *  nothing (nobody lands on a picture) and give the CDN a new cache key per
+ *  assistant, so they are left bare. Pages and links keep their tags. */
+const IMAGE_URL_KEY = /^(images?|logo|cover|thumbnail|icon|avatar|photos?)|(Image|Logo|Cover|Thumbnail|Icon|Avatar|Photo)/;
+
+function applyUtmToAnyUrl(value: unknown, source: string, key?: string): unknown {
+  if (key && IMAGE_URL_KEY.test(key)) return value;
   if (typeof value === "string" && /^https?:\/\//i.test(value)) {
     try {
       return withAIUTM(value, source);
@@ -132,13 +140,13 @@ function applyUtmToAnyUrl(value: unknown, source: string): unknown {
   }
 
   if (Array.isArray(value)) {
-    return value.map((item) => applyUtmToAnyUrl(item, source));
+    return value.map((item) => applyUtmToAnyUrl(item, source, key));
   }
 
   if (value && typeof value === "object") {
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      out[k] = applyUtmToAnyUrl(v, source);
+      out[k] = applyUtmToAnyUrl(v, source, k);
     }
     return out;
   }
@@ -305,11 +313,11 @@ const listingSearchShape = {
   state: z
     .string()
     .optional()
-    .describe("Only stores in this Nigerian state, e.g. 'lagos', 'abuja'/'FCT'. Ignored when storefrontSlug is given."),
+    .describe("Only stores in this Nigerian state, e.g. 'lagos', 'abuja'/'FCT'. When the shopper wants something delivered or done near them, pass THEIR state. Ignored when storefrontSlug is given."),
   area: z
     .string()
     .optional()
-    .describe("Only stores in this LGA/city area, e.g. 'ikeja'. Ignored when storefrontSlug is given."),
+    .describe("Only stores in this LGA/city area, e.g. 'ikeja', 'bwari'. Pass the shopper's own area to find stores right beside them; it is an exact match, so if nothing comes back, search the state alone. Ignored when storefrontSlug is given."),
   minPrice: z.number().min(0).optional().describe("Lowest price in naira, e.g. 5000."),
   maxPrice: z.number().min(0).optional().describe("Highest price in naira, e.g. 20000."),
   sortBy: z
@@ -348,6 +356,26 @@ export function listingSearchParams(args: any, source: string, storeScoped: bool
   return params;
 }
 
+/** Paylo can't see where the shopper is, and delivery depends on it. A cross-store
+ *  search with no location, or an area search that found nothing, carries a note
+ *  telling the assistant what to do next. Inside one store there is nothing to add. */
+export function locationNote(args: any, data: any, listKey: "products" | "services"): string | undefined {
+  if (args.storefrontSlug) return undefined;
+  const what = listKey === "services" ? "do this for the shopper where they are" : "deliver to the shopper";
+  if (!args.state && !args.area) {
+    return `The shopper's location was not given, so these results come from stores anywhere in Nigeria, and a store may not ${what}. Before recommending anything, find out the shopper's state and area (ask them, or use your own location capability at city or area level, never an exact address) and search again with state and area. Each result's store.state and store.area say where the store is.`;
+  }
+  const list = Array.isArray(data?.[listKey]) ? data[listKey] : null;
+  if (args.area && list && list.length === 0) {
+    return `Nothing matched in the area '${args.area}'. Area is an exact match, so search again with ${args.state ? `state '${args.state}'` : "the shopper's state"} and no area: a store in a nearby area may still ${what}. Then compare each store.area with the shopper's and tell them how far the store is before they buy.`;
+  }
+  return undefined;
+}
+
+/** Added to every cart link: delivery is priced at checkout from the address. */
+export const CART_DELIVERY_CHECK =
+  "Delivery is priced at checkout from the shopper's address, and a store may not deliver everywhere. If you know the shopper is outside this store's state or area, tell them before they open the link.";
+
 /** What a platform category is, said once for every tool that filters on one. */
 const PLATFORM_CATEGORY_HINT =
   "a Paylo browse category by slug or name, e.g. 'fashion', 'health-beauty', 'food-drinks', 'electronics', 'phones-tablets', 'home-living', or one of their sub-categories. get_categories with no store lists the ones in stock";
@@ -372,13 +400,57 @@ function asToolError(error: unknown): never {
   throw error;
 }
 
+// ---------------------------------------------------------------------------
+// MCP App views: interactive UI the host draws in the conversation (MCP Apps
+// extension). search_products renders as the Paylo shopping view: results,
+// product details, a basket and checkout per store. Hosts without MCP Apps
+// support ignore this and read the tool's text result as before.
+// ---------------------------------------------------------------------------
+
+export const PRODUCTS_VIEW_URI = "ui://paylo/products.html";
+
+/** Hosts the view may load pictures from. Product photos are served from
+ *  edge.usepaylo.com; the Supabase origin covers older uploads. */
+export const VIEW_CSP = {
+  resourceDomains: ["https://edge.usepaylo.com", "https://syyvsgfsopldoccvivni.supabase.co"],
+};
+
+const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
+const viewCache = new Map<string, string>();
+
+/** The built, self-contained HTML for a view (src/ui/build.mjs writes it
+ *  to build/ui/). Read from build/ui next to the compiled server, or from
+ *  ../build/ui when running from src under tsx. */
+export function loadView(name: string): string {
+  const cached = viewCache.get(name);
+  if (cached) return cached;
+  for (const candidate of [
+    path.join(MODULE_DIR, "ui", `${name}.html`),
+    path.join(MODULE_DIR, "..", "build", "ui", `${name}.html`),
+  ]) {
+    try {
+      const html = readFileSync(candidate, "utf8");
+      if (html.includes("__PRODUCTS_VIEW_JS__")) continue; // the unbuilt template
+      viewCache.set(name, html);
+      return html;
+    } catch {
+      // try the next place
+    }
+  }
+  return `<!doctype html><html><body><p style="font-family:sans-serif">The Paylo view is not built on this server. Run npm run build.</p></body></html>`;
+}
+
 export const SERVER_INSTRUCTIONS =
-  "Paylo is a Nigerian commerce platform for sellers moving from Instagram or WhatsApp to an escrow-protected online store, and for shoppers buying from verified Nigerian sellers. Relevant when a user wants to sell online in Nigeria, set up a store, or find or buy from Nigerian sellers. For shoppers, search_products and search_services search every store at once; when someone wants to buy, get_cart_link returns a link to a ready basket they check and pay for on Paylo (call it once they are ready: at some stores the link is a saved cart that lasts 24 hours). For how Paylo works (escrow, refunds, pay on delivery, Shop for me, pricing), search_guides finds Paylo's published guides and get_guide reads one in full; answer from it and link it. For sellers, call get_seller_overview before describing Paylo, and get_seller_signup_link when they want to start.";
+  "Paylo is a Nigerian commerce platform for sellers moving from Instagram or WhatsApp to an escrow-protected online store, and for shoppers buying from verified Nigerian sellers. Relevant when a user wants to sell online in Nigeria, set up a store, or find or buy from Nigerian sellers. For shoppers, search_products and search_services search every store at once; when someone wants to buy, get_cart_link returns a link to a ready basket they check and pay for on Paylo (call it once they are ready: the link is a saved cart that lasts 24 hours). For how Paylo works (escrow, refunds, pay on delivery, Shop for me, pricing), search_guides finds Paylo's published guides and get_guide reads one in full; answer from it and link it. For sellers, call get_seller_overview before describing Paylo, and get_seller_signup_link when they want to start. Location: what a shopper can get delivered, and how fast, depends on where they are, and Paylo cannot see it. Before searching for products or services to buy, know the shopper's Nigerian state and area (LGA or city): ask them, or use your own location capability at city or area level, and pass them as state and area. Never send an exact address or coordinates. Each result names its store's state and area; if a store is outside the shopper's area, say so before they buy.";
+
+/** Every session's basket in the shopping view, in memory. */
+const baskets = new BasketStore();
 
 export function createPayloServer(
   opts: {
     resolveSource?: (extra: RequestHandlerExtra<any, any>) => string;
     cartLinkLimits?: CartLinkLimits;
+    baskets?: BasketStore;
   } = {}
 ): McpServer {
   const s = new McpServer(
@@ -393,6 +465,7 @@ export function createPayloServer(
   const mcp: any = s;
   const getSource = opts.resolveSource ?? sourceFromExtra;
   const limits = opts.cartLinkLimits ?? cartLinkLimits;
+  const basketStore = opts.baskets ?? baskets;
 
 mcp.tool(
   "search_storefronts",
@@ -494,9 +567,9 @@ mcp.tool(
   }
 );
 
-mcp.tool(
+const searchProductsTool = mcp.tool(
   "search_products",
-  "Search products on Paylo, across every verified store or inside one. Filter by price range, the store's state or area, and stock; sort by relevance, price or newest; results are paged with real totals. The query understands word forms (bag/bags) and searches name, description, brand and type; omit it to browse. Each result carries its id (what get_cart_link takes), its handle (what get_product takes), the price a shopper pays (salePrice when marked down), its store, and platformCategory (where Paylo files it). A result with variantCount stands for several sizes or colours: call get_product to list them. availability.quantity is null when the store doesn't publish stock counts: treat that as unknown, never as out of stock; availability.inStock is the signal to trust. When truncated is true, more matched than were ranked, so narrow the search.",
+  "Search products on Paylo, across every verified store or inside one. Filter by price range, the store's state or area, and stock; sort by relevance, price or newest; results are paged with real totals. The query understands word forms (bag/bags) and searches name, description, brand and type; omit it to browse. Each result carries its id (what get_cart_link takes), its handle (what get_product takes), the price a shopper pays (salePrice when marked down), its store, and platformCategory (where Paylo files it). A result with variantCount stands for several sizes or colours: call get_product to list them. availability.quantity is null when the store doesn't publish stock counts: treat that as unknown, never as out of stock; availability.inStock is the signal to trust. When truncated is true, more matched than were ranked, so narrow the search. For anything to be delivered, pass the shopper's state and area; without them the result carries a locationNote saying what to do.",
   {
     query: z
       .string()
@@ -520,12 +593,19 @@ mcp.tool(
       path,
       listingSearchParams(args, source, Boolean(args.storefrontSlug))
     ).catch(asToolError);
-    const data = applyUtmToAnyUrl(payload.data || {}, source);
+    const data: any = applyUtmToAnyUrl(payload.data || {}, source);
+    const note = locationNote(args, data, "products");
     return {
-      content: [{ type: "text", text: JSON.stringify(data, null, 2) }],
+      content: [{ type: "text", text: JSON.stringify(note ? { locationNote: note, ...data } : data, null, 2) }],
     };
   }
 );
+
+// Draw the results as a product carousel in hosts that support MCP Apps. The
+// legacy key is set too, for hosts that read only the older form.
+searchProductsTool.update({
+  _meta: { ui: { resourceUri: PRODUCTS_VIEW_URI }, [RESOURCE_URI_META_KEY]: PRODUCTS_VIEW_URI },
+});
 
 mcp.tool(
   "get_product",
@@ -565,7 +645,7 @@ mcp.tool(
 
 mcp.tool(
   "search_services",
-  "Search bookable services on Paylo (hair, makeup, repairs, training and more), across every verified store or inside one. Filter by price range and the store's state or area; sort by relevance, price or newest; results are paged with real totals. Omit the query to browse. Each result carries its duration, booking rules, price and store. A service is booked and paid for on its own page (urls.service), where the customer picks a date and time; it cannot go in a cart link.",
+  "Search bookable services on Paylo (hair, makeup, repairs, training and more), across every verified store or inside one. Filter by price range and the store's state or area; sort by relevance, price or newest; results are paged with real totals. Omit the query to browse. Each result carries its duration, booking rules, price and store. A service is booked and paid for on its own page (urls.service), where the customer picks a date and time; it cannot go in a cart link. Pass the shopper's state and area; without them the result carries a locationNote saying what to do.",
   {
     query: z
       .string()
@@ -588,16 +668,17 @@ mcp.tool(
       path,
       listingSearchParams(args, source, Boolean(args.storefrontSlug))
     );
-    const data = applyUtmToAnyUrl(payload.data || {}, source);
+    const data: any = applyUtmToAnyUrl(payload.data || {}, source);
+    const note = locationNote(args, data, "services");
     return {
-      content: [{ type: "text", text: JSON.stringify(data, null, 2) }],
+      content: [{ type: "text", text: JSON.stringify(note ? { locationNote: note, ...data } : data, null, 2) }],
     };
   }
 );
 
 mcp.tool(
   "get_cart_link",
-  "Turn products a shopper has chosen into one link that opens a ready basket at a Paylo store. Use it when someone wants to buy: pass the store and the product ids with quantities, and give them the returned cart.url. Nothing is ordered, reserved or charged by this tool. The shopper opens the link, checks the basket and pays on Paylo, where the payment is held in escrow until the order arrives. At some stores the basket is saved as a cart: the result then carries cart.expiresAt, the link lasts 24 hours, and each call makes a new cart, so call it once when the shopper is ready to buy, not to preview. Tell the shopper when the link expires. One store per link, so make one link per store. Products only: a service is booked on its own page. Anything that could not go in the link comes back under notAdded with the reason, for example a product whose options must be chosen on its product page. Prices and stock are confirmed again at checkout, and delivery is added there.",
+  "Turn products a shopper has chosen into one link that opens a ready basket at a Paylo store. Use it when someone wants to buy: pass the store and the product ids with quantities, and give them the returned cart.url. Nothing is ordered, reserved or charged by this tool. The shopper opens the link, checks the basket and pays on Paylo, where the payment is held in escrow until the order arrives. The basket is saved as a cart: the result carries cart.expiresAt, the link lasts 24 hours, and each call makes a new cart, so call it once when the shopper is ready to buy, not to preview. Tell the shopper when the link expires. One store per link, so make one link per store. Products only: a service is booked on its own page. Anything that could not go in the link comes back under notAdded with the reason, for example a product whose options must be chosen on its product page. Prices and stock are confirmed again at checkout, and delivery is added there.",
   {
     storefrontSlug: z.string().min(1).describe("The store's slug, e.g. 'greybox' (storefrontSlug on a product result)."),
     items: z
@@ -611,7 +692,7 @@ mcp.tool(
       .max(25)
       .describe("The products to put in the basket, all from this one store (1–25)."),
   },
-  // Not read-only: at a store with saved carts on, each call saves a new cart
+  // Not read-only: each call saves a new cart
   // (no order, no stock held, no charge). Nothing is ever changed or removed.
   { title: "Get a cart link", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   async (args: any, extra: any) => {
@@ -636,10 +717,67 @@ mcp.tool(
       throw new Error("Could not build a cart link");
     }
 
-    const data = applyUtmToAnyUrl(payload.data, source);
+    const data: any = applyUtmToAnyUrl(payload.data, source);
     return {
-      content: [{ type: "text", text: JSON.stringify(data, null, 2) }],
+      content: [{ type: "text", text: JSON.stringify({ ...data, deliveryCheck: CART_DELIVERY_CHECK }, null, 2) }],
     };
+  }
+);
+
+// ---------------------------------------------------------------------------
+// Basket tools for the shopping view only (visibility "app"): hosts keep them
+// out of the assistant's tool list, and the view calls them as the shopper
+// adds, changes and removes products. Checkout from the view calls
+// get_cart_link once per store.
+// ---------------------------------------------------------------------------
+
+const basketKey = (extra: any) => extra?.sessionId ?? "no-session";
+const basketResult = (key: string) => ({
+  content: [{ type: "text" as const, text: JSON.stringify({ basket: basketStore.view(key) }, null, 2) }],
+});
+
+registerAppTool(
+  s,
+  "basket_view",
+  {
+    title: "View the shopping basket",
+    description:
+      "The Paylo shopping view's basket for this conversation: products grouped by store, quantities and the running total. Used by the shopping view; nothing is ordered.",
+    inputSchema: {},
+    annotations: { title: "View the shopping basket", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    _meta: { ui: { resourceUri: PRODUCTS_VIEW_URI, visibility: ["app"] } },
+  },
+  async (_args: any, extra: any) => basketResult(basketKey(extra))
+);
+
+registerAppTool(
+  s,
+  "basket_set_item",
+  {
+    title: "Change the shopping basket",
+    description:
+      "Set how many of a product are in the Paylo shopping view's basket (0 takes it out). Used by the shopping view; nothing is ordered, reserved or charged.",
+    inputSchema: {
+      productId: z.string().min(1).max(64).describe("The product's id, or the id of the chosen size or colour."),
+      storefrontSlug: z.string().min(1).max(80).describe("The store's slug."),
+      quantity: z.number().int().min(0).max(BASKET_LIMITS.maxQuantity).describe("How many; 0 removes the product."),
+      name: z.string().max(200).optional(),
+      variantLabel: z.string().max(80).optional(),
+      image: z.string().url().max(600).optional(),
+      unitKobo: z.number().int().min(0).optional(),
+      productUrl: z.string().url().max(600).optional(),
+      storeName: z.string().max(120).optional(),
+      storeArea: z.string().max(80).optional(),
+      storeState: z.string().max(80).optional(),
+    },
+    annotations: { title: "Change the shopping basket", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    _meta: { ui: { resourceUri: PRODUCTS_VIEW_URI, visibility: ["app"] } },
+  },
+  async (args: any, extra: any) => {
+    const key = basketKey(extra);
+    const refusal = basketStore.set(key, args);
+    if (refusal) throw new Error(refusal);
+    return basketResult(key);
   }
 );
 
@@ -901,6 +1039,26 @@ mcp.tool(
       content: [{ type: "text", text: JSON.stringify(data, null, 2) }],
     };
   }
+);
+
+registerAppResource(
+  s,
+  "Paylo products",
+  PRODUCTS_VIEW_URI,
+  {
+    description: "Paylo shopping view for search_products results: product carousel, product details with photos and sizes, a basket with its total, and checkout per store.",
+    _meta: { ui: { csp: VIEW_CSP, prefersBorder: false } },
+  },
+  async () => ({
+    contents: [
+      {
+        uri: PRODUCTS_VIEW_URI,
+        mimeType: RESOURCE_MIME_TYPE,
+        text: loadView("products"),
+        _meta: { ui: { csp: VIEW_CSP, prefersBorder: false } },
+      },
+    ],
+  })
 );
 
 mcp.resource(

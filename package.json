@@ -19,21 +19,24 @@
     "build"
   ],
   "scripts": {
-    "build": "tsc && node -e \"const fs=require('fs');fs.chmodSync('build/index.js','755');fs.copyFileSync('favicon.ico','build/favicon.ico')\"",
+    "build": "tsc && node src/ui/build.mjs && node -e \"const fs=require('fs');fs.chmodSync('build/index.js','755');fs.copyFileSync('favicon.ico','build/favicon.ico')\"",
     "prepare": "npm run build",
     "mcp": "tsx src/server.ts",
     "watch": "tsc --watch",
     "inspector": "npx @modelcontextprotocol/inspector build/index.js",
     "test": "tsx --test tests/*.test.ts",
-    "test-services": "node test-services.js"
+    "test-services": "node test-services.js",
+    "build-ui": "node src/ui/build.mjs"
   },
   "dependencies": {
+    "@modelcontextprotocol/ext-apps": "^1.7.5",
     "@modelcontextprotocol/sdk": "^1.32.1",
     "dotenv": "^18.0.8",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/node": "^26.6.5",
+    "esbuild": "^0.28.2",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2"
   }

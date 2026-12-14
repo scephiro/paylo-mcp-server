@@ -1,0 +1,104 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "paylo",
+  "version": "1.0.0",
+  "description": "Search verified Nigerian stores, products and services on Paylo, and hand shoppers a ready basket to check and pay for on Paylo.",
+  "author": {
+    "name": "Paylo",
+    "email": "support@usepaylo.com",
+    "url": "https://usepaylo.com"
+  },
+  "homepage": "https://usepaylo.com",
+  "repository": "https://github.com/scephiro/paylo-mcp-server",
+  "license": "MIT",
+  "keywords": [
+    "nigeria",
+    "shopping",
+    "ecommerce",
+    "escrow",
+    "lagos",
+    "abuja",
+    "fashion",
+    "beauty",
+    "food",
+    "sellers"
+  ],
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "Paylo",
+        "shortDescription": "Shop verified Nigerian sellers",
+        "longDescription": "Paylo is where Nigerian sellers run their stores, and where shoppers buy from them with their money held safely until the order arrives.\n\nAsk ChatGPT to find what you want across every verified Paylo store: clothes, beauty, food, home goods and bookable services, filtered by price and by the state and area you are in, so you see sellers who can actually deliver to you. Open any product for its photos, sizes and colours. When you are ready, ChatGPT gives you a link to a basket with everything in it. You check it and pay on Paylo, where the payment is held in escrow until your order is delivered.\n\nYou can also ask how Paylo works, from refunds and pay on delivery to Shop for me, where a store buys something from the market for you, and get answers from Paylo's own published guides.\n\nSelling on Instagram or WhatsApp? Ask what a Paylo store costs and how to start, and get a link to open one.\n\nNothing is ordered or charged inside ChatGPT. You always review your basket and pay on Paylo yourself.",
+        "developerName": "Greyline Innovations",
+        "category": "Shopping",
+        "websiteURL": "https://usepaylo.com",
+        "supportURL": "https://usepaylo.com/help",
+        "privacyPolicyURL": "https://usepaylo.com/privacy-policy",
+        "termsOfServiceURL": "https://usepaylo.com/terms-of-service",
+        "defaultPrompt": [
+          "Find me a perfume under ₦50,000 from a seller in Lagos",
+          "How does Paylo protect my money if a seller doesn't deliver?",
+          "I sell clothes on Instagram. How do I open a Paylo store?"
+        ],
+        "logo": "./assets/logo.png"
+      },
+      "review": {
+        "commerce": true,
+        "commerce_description": "Physical goods from independent Nigerian sellers on Paylo. The plugin searches the catalogue and returns a link to a basket on Paylo's own website (usepaylo.com, or the store's own domain on Paylo). The shopper reviews the basket there and pays through Paylo's checkout, where the payment is held in escrow until delivery. No payment, order or account action happens inside ChatGPT, and no tool moves money.",
+        "demo_recording_url": "REPLACE_WITH_DEMO_VIDEO_URL",
+        "test_cases": {
+          "positive": [
+            {
+              "description": "Product search filtered by price and the shopper's state",
+              "prompt": "Find me a perfume under ₦50,000 from a seller in Lagos",
+              "tools_triggered": ["search_products"],
+              "expected_behavior": "Calls search_products with a perfume query, a maximum price of 50,000 naira and the state Lagos, then lists matching perfumes with their price, store name and area. Results come from Lagos stores only."
+            },
+            {
+              "description": "Basket link for a chosen product",
+              "prompt": "Give me a link to buy one Ramz Lattafa Eau de Parfum from the Miscents store on Paylo",
+              "tools_triggered": ["search_products", "get_cart_link"],
+              "expected_behavior": "Finds the product with search_products, then calls get_cart_link with the store and the product's id. Returns a usepaylo.com link to a basket with that product, its price and when the link expires, and says nothing is ordered or charged until the shopper pays on Paylo."
+            },
+            {
+              "description": "Buyer protection explained from Paylo's own guide",
+              "prompt": "How does Paylo protect my money if a seller doesn't deliver?",
+              "tools_triggered": ["search_guides", "get_guide"],
+              "expected_behavior": "Finds a relevant guide with search_guides, reads it with get_guide, and explains escrow and refunds in its own words from that guide, with the guide's link."
+            },
+            {
+              "description": "Seller onboarding: costs and a signup link",
+              "prompt": "I sell clothes on Instagram from Abuja. What does Paylo cost and how do I start a store?",
+              "tools_triggered": ["get_seller_overview", "get_seller_signup_link"],
+              "expected_behavior": "Calls get_seller_overview and describes Paylo's plans and fees from it, then calls get_seller_signup_link and gives the signup link, saying nothing is created until the user opens it and signs up."
+            },
+            {
+              "description": "Shop for me request at a store that takes errands",
+              "prompt": "Find a Paylo store in Abuja that can buy two jars of pure honey from the market for me",
+              "tools_triggered": ["search_storefronts", "get_shop_for_me_link"],
+              "expected_behavior": "Calls search_storefronts with shopForMe set to true and the state Abuja, names the store it finds, then calls get_shop_for_me_link with that store and the request, and gives the link, which opens the store with the request already written."
+            }
+          ],
+          "negative": [
+            {
+              "description": "Creative writing with no shopping intent",
+              "prompt": "Write a short poem about the sea"
+            },
+            {
+              "description": "Live exchange rates are not something Paylo provides",
+              "prompt": "What is the exchange rate from naira to US dollars today?"
+            },
+            {
+              "description": "Programming help unrelated to Paylo",
+              "prompt": "Help me fix this Python error: TypeError: 'NoneType' object is not subscriptable"
+            }
+          ]
+        }
+      },
+      "publication": {
+        "countries": ["NG", "GB", "US", "CA"],
+        "release_notes": "First release: search verified Nigerian stores, products and services, read Paylo's guides, start Shop for me requests, and get a link to a basket to pay for on Paylo."
+      }
+    }
+  }
+}

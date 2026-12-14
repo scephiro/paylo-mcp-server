@@ -1322,6 +1322,19 @@ export function startServer(): void {
     });
   }
 
+  // ChatGPT plugin directory: domain verification. The portal shows a token;
+  // set it as OPENAI_APPS_CHALLENGE on the host and this answers with exactly
+  // that token as plain text. Not found while unset.
+  app.get("/.well-known/openai-apps-challenge", (_req: any, res: any) => {
+    const token = (process.env.OPENAI_APPS_CHALLENGE || "").trim();
+    if (!token) {
+      res.status(404).type("text/plain").send("Not found");
+      return;
+    }
+    res.set("Cache-Control", "no-store");
+    res.type("text/plain").send(token);
+  });
+
   app.get("/.well-known/mcp/server-card.json", (_req: any, res: any) => {
     res.json({
       name: "Paylo",

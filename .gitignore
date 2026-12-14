@@ -58,3 +58,6 @@ scripts/
 # Keep example config public (override)
 !.cursor/mcp.example.json
 AGENTS.md
+
+# Built ChatGPT plugin package (chatgpt-plugin/README.md)
+paylo-chatgpt-plugin.zip

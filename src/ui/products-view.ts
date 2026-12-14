@@ -906,6 +906,13 @@ function applyContext(ctx: McpUiHostContext | undefined): void {
   }
   if (ctx.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
   if (ctx.styles?.css?.fonts) applyHostFonts(ctx.styles.css.fonts);
+  // Phones get side margins; the notch and rounded corners get their insets.
+  const root = document.documentElement;
+  if (ctx.platform) root.dataset.platform = ctx.platform;
+  if (ctx.safeAreaInsets) {
+    root.style.setProperty("--inset-left", `${Math.max(0, ctx.safeAreaInsets.left ?? 0)}px`);
+    root.style.setProperty("--inset-right", `${Math.max(0, ctx.safeAreaInsets.right ?? 0)}px`);
+  }
 }
 
 // Until the host says otherwise, follow the device's light or dark setting, so

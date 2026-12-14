@@ -30,7 +30,15 @@
     font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif);
     color: var(--text); font-size: 14px; line-height: 1.35;
   }
-  #root { padding: 2px 0 4px; display: flex; flex-direction: column; gap: 10px; }
+  /* Side margins. On a phone the Claude app shows the view edge to edge, so the
+     view brings its own gutter there; on desktop the chat column already has one. */
+  :root { --gutter: 0px; }
+  @media (max-width: 480px) { :root { --gutter: 16px; } }
+  html[data-platform="mobile"] { --gutter: 16px; }
+  #root {
+    padding: 2px calc(var(--gutter) + var(--inset-right, 0px)) 4px calc(var(--gutter) + var(--inset-left, 0px));
+    display: flex; flex-direction: column; gap: 10px;
+  }
   .head { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 0 2px; font-size: 12.5px; color: var(--muted); }
   .count { color: var(--text); font-weight: 600; }
   .brand { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -42,6 +50,8 @@
   .track {
     display: grid; grid-auto-flow: column; grid-auto-columns: 196px; gap: 12px;
     overflow-x: auto; scroll-snap-type: x mandatory; padding-bottom: 6px; scrollbar-width: thin;
+    /* Cards scroll out to the screen edge but rest on the gutter. */
+    margin-inline: calc(-1 * var(--gutter)); padding-inline: var(--gutter); scroll-padding-inline: var(--gutter);
   }
   .card {
     scroll-snap-align: start; background: var(--card); border: 1px solid var(--line);
@@ -152,7 +162,7 @@
     font: inherit; font-size: 14px; color: var(--text); background: var(--card); border: 1px solid var(--line);
     border-radius: 12px; padding: 10px 12px; resize: vertical; min-height: 84px;
   }
-  textarea.brief:focus { outline: 2px solid var(--text); outline-offset: 1px; }
+  textarea.brief:focus { outline: 2px solid var(--text); outline-offset: -2px; }
   .field-error { margin: 0; min-height: 0; font-size: 12.5px; color: var(--color-text-danger, #c0392b); }
   .field-error:empty { display: none; }
 
@@ -179,6 +189,23 @@
   .wishrow .lmid { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
   .meter { height: 6px; border-radius: 999px; background: var(--line); overflow: hidden; }
   .meter .fill { height: 100%; background: var(--text); border-radius: 999px; }
+
+  /* Phones: the chat column is ~330px wide, so nothing sits side by side that
+     cannot share the width, and pictures stop eating the whole screen. */
+  @media (max-width: 440px) {
+    /* Result headers stack their count over the trust line; back-link rows stay one row. */
+    .head:has(.count) { flex-direction: column; align-items: flex-start; gap: 2px; }
+    .brand { white-space: normal; }
+    .track { grid-auto-columns: min(196px, 60%); }
+    .track.wide { grid-auto-columns: min(250px, 82%); }
+    .hero { aspect-ratio: 4 / 3; }
+    .wishhead { flex-direction: column; align-items: stretch; }
+    .wishhead button.primary { width: 100%; }
+    .storehead { flex-direction: column; gap: 2px; }
+    .bar { padding-left: 14px; }
+    .sum .muted { display: block; }
+    .sum { white-space: normal; line-height: 1.25; }
+  }
 
   /* The basket bar: always last, so the total shows on every screen. */
   .bar {

@@ -11,7 +11,7 @@ import {
   SERVER_INSTRUCTIONS,
   locationNote,
   CART_DELIVERY_CHECK,
-  PRODUCTS_VIEW_URI,
+  SHOP_VIEW_URI,
   VIEW_CSP,
 } from "../src/server.js";
 import { BasketStore, BASKET_LIMITS } from "../src/basket.js";
@@ -121,7 +121,7 @@ describe("tool list", () => {
   test("every tool has a title and honest annotations (Connectors Directory)", async () => {
     const { client } = await connect();
     const { tools } = await client.listTools();
-    assert.equal(tools.length, 15);
+    assert.equal(tools.length, 17);
     // get_cart_link can write (it saves a cart), and basket_set_item changes the shopping view's basket.
     // Everything else only reads.
     const writers = new Set(["get_cart_link", "basket_set_item"]);
@@ -705,15 +705,26 @@ describe("product carousel view", () => {
     const { client } = await connect();
     const { tools } = await client.listTools();
     const tool = tools.find((t) => t.name === "search_products") as any;
-    assert.equal(tool._meta?.ui?.resourceUri, PRODUCTS_VIEW_URI);
-    assert.equal(tool._meta?.["ui/resourceUri"], PRODUCTS_VIEW_URI);
+    assert.equal(tool._meta?.ui?.resourceUri, SHOP_VIEW_URI);
+    assert.equal(tool._meta?.["ui/resourceUri"], SHOP_VIEW_URI);
   });
 
-  test("only search_products and the view's own basket tools carry the view", async () => {
+  test("every shopping tool draws in the view, and nothing else does", async () => {
     const { client } = await connect();
     const { tools } = await client.listTools();
     const withView = tools.filter((t: any) => t._meta?.ui).map((t) => t.name).sort();
-    assert.deepEqual(withView, ["basket_set_item", "basket_view", "search_products"]);
+    assert.deepEqual(withView, [
+      "basket_set_item",
+      "basket_view",
+      "get_memberships",
+      "get_wishlist",
+      "search_products",
+      "search_services",
+      "search_storefronts",
+    ]);
+    for (const t of tools.filter((t: any) => t._meta?.ui) as any[]) {
+      assert.equal(t._meta.ui.resourceUri, SHOP_VIEW_URI, `${t.name} points at the shopping view`);
+    }
   });
 
   test("the basket tools are for the view only, never the assistant", async () => {
@@ -730,11 +741,11 @@ describe("product carousel view", () => {
   test("the view is a listed resource with the MCP Apps type and an image allowance for Paylo's CDN", async () => {
     const { client } = await connect();
     const { resources } = await client.listResources();
-    const listed = resources.find((r) => r.uri === PRODUCTS_VIEW_URI) as any;
+    const listed = resources.find((r) => r.uri === SHOP_VIEW_URI) as any;
     assert.ok(listed, "view resource is listed");
     assert.deepEqual(listed._meta?.ui?.csp, VIEW_CSP);
 
-    const read = await client.readResource({ uri: PRODUCTS_VIEW_URI });
+    const read = await client.readResource({ uri: SHOP_VIEW_URI });
     const content = read.contents[0] as any;
     assert.equal(content.mimeType, "text/html;profile=mcp-app");
     assert.match(content.text, /<html/i);
@@ -744,7 +755,7 @@ describe("product carousel view", () => {
 
   test("the built view carries its script, not the template placeholder", async () => {
     const { client } = await connect();
-    const read = await client.readResource({ uri: PRODUCTS_VIEW_URI });
+    const read = await client.readResource({ uri: SHOP_VIEW_URI });
     const html = (read.contents[0] as any).text as string;
     assert.doesNotMatch(html, /__PRODUCTS_VIEW_JS__/, "the view is not built: run npm run build before npm test");
     const script = html.slice(html.indexOf('<script type="module">'), html.lastIndexOf("</script>"));
@@ -838,5 +849,70 @@ describe("shopping view basket", () => {
     for (let i = 0; i < BASKET_LIMITS.linesPerStore; i++) assert.equal(store.set("a", { productId: `p${i}`, storefrontSlug: "s", quantity: 1 }), null);
     assert.match(store.set("a", { productId: "one-more", storefrontSlug: "s", quantity: 1 }) ?? "", /Check out this store first/);
     assert.equal(store.set("a", { productId: "p0", storefrontSlug: "s", quantity: 5 }), null, "changing a line already in is fine");
+  });
+});
+
+
+// ---------------------------------------------------------------------------
+// Store memberships and Shop for me hand-offs (founder 2026-12-14: show the
+// plan in the chat, join on Paylo; Shop for me opens with the request written).
+// ---------------------------------------------------------------------------
+
+describe("memberships and Shop for me", () => {
+  test("get_memberships reads the store's plans and tags the join links", async () => {
+    fetchResponse = {
+      success: true,
+      data: {
+        store: { slug: "ada-store", name: "Ada Store", url: "https://usepaylo.com/ada-store" },
+        plans: [
+          {
+            id: "plan-1",
+            name: "Weekly veg box",
+            price: { amount: 500000, currency: "NGN", formatted: "\u20a65,000" },
+            terms: "\u20a65,000 every week",
+            charge: "\u20a65,000 every week until you cancel. First charge today. Cancel anytime in the Paylo app.",
+            benefits: ["A box of seasonal vegetables every week"],
+            image: "https://edge.usepaylo.com/storage/v1/object/public/plan.jpg",
+            joinUrl: "https://usepaylo.com/ada-store/join/plan-1",
+          },
+        ],
+      },
+    };
+    const { client } = await connect("claude-ai");
+    const result = await client.callTool({ name: "get_memberships", arguments: { storefrontSlug: "ada-store" } });
+    assert.equal(new URL(fetchCalls[0]).pathname, "/api/gpt/catalog/ada-store/memberships");
+    const body = JSON.parse(resultText(result));
+    const plan = body.plans[0];
+    assert.equal(new URL(plan.joinUrl).searchParams.get("utm_source"), "claude-ai");
+    assert.equal(plan.image, "https://edge.usepaylo.com/storage/v1/object/public/plan.jpg", "plan pictures stay bare");
+    assert.match(plan.charge, /until you cancel/);
+  });
+
+  test("a store with no plans says so in words", async () => {
+    fetchResponse = { success: true, data: { store: { slug: "ada-store" }, plans: [] } };
+    const { client } = await connect();
+    const body = JSON.parse(resultText(await client.callTool({ name: "get_memberships", arguments: { storefrontSlug: "ada-store" } })));
+    assert.match(body.note, /no membership plans/);
+  });
+
+  test("get_shop_for_me_link opens the store with the request written, tagged, and calls nothing", async () => {
+    const { client } = await connect("claude-ai");
+    const result = await client.callTool({
+      name: "get_shop_for_me_link",
+      arguments: { storefrontSlug: "alizan-grandeur-enterprises", request: "  Two 50cl jars of pure honey & bread  " },
+    });
+    assert.equal(fetchCalls.length, 0, "no backend call: the link is all it makes");
+    const body = JSON.parse(resultText(result));
+    const url = new URL(body.url);
+    assert.equal(url.pathname, "/alizan-grandeur-enterprises");
+    assert.equal(url.searchParams.get("shopForMe"), "Two 50cl jars of pure honey & bread");
+    assert.equal(url.searchParams.get("utm_source"), "claude-ai");
+    assert.match(body.nextStep, /only when you approve the price/);
+  });
+
+  test("a request too short to act on is refused before any link is made", async () => {
+    const { client } = await connect();
+    const result: any = await client.callTool({ name: "get_shop_for_me_link", arguments: { storefrontSlug: "s", request: "x" } });
+    assert.equal(result.isError, true);
   });
 });

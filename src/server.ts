@@ -407,7 +407,7 @@ function asToolError(error: unknown): never {
 // support ignore this and read the tool's text result as before.
 // ---------------------------------------------------------------------------
 
-export const PRODUCTS_VIEW_URI = "ui://paylo/products.html";
+export const SHOP_VIEW_URI = "ui://paylo/shop.html";
 
 /** Hosts the view may load pictures from. Product photos are served from
  *  edge.usepaylo.com; the Supabase origin covers older uploads. */
@@ -441,7 +441,7 @@ export function loadView(name: string): string {
 }
 
 export const SERVER_INSTRUCTIONS =
-  "Paylo is a Nigerian commerce platform for sellers moving from Instagram or WhatsApp to an escrow-protected online store, and for shoppers buying from verified Nigerian sellers. Relevant when a user wants to sell online in Nigeria, set up a store, or find or buy from Nigerian sellers. For shoppers, search_products and search_services search every store at once; when someone wants to buy, get_cart_link returns a link to a ready basket they check and pay for on Paylo (call it once they are ready: the link is a saved cart that lasts 24 hours). For how Paylo works (escrow, refunds, pay on delivery, Shop for me, pricing), search_guides finds Paylo's published guides and get_guide reads one in full; answer from it and link it. For sellers, call get_seller_overview before describing Paylo, and get_seller_signup_link when they want to start. Location: what a shopper can get delivered, and how fast, depends on where they are, and Paylo cannot see it. Before searching for products or services to buy, know the shopper's Nigerian state and area (LGA or city): ask them, or use your own location capability at city or area level, and pass them as state and area. Never send an exact address or coordinates. Each result names its store's state and area; if a store is outside the shopper's area, say so before they buy.";
+  "Paylo is a Nigerian commerce platform for sellers moving from Instagram or WhatsApp to an escrow-protected online store, and for shoppers buying from verified Nigerian sellers. Relevant when a user wants to sell online in Nigeria, set up a store, or find or buy from Nigerian sellers. For shoppers, search_products and search_services search every store at once; when someone wants to buy, get_cart_link returns a link to a ready basket they check and pay for on Paylo (call it once they are ready: the link is a saved cart that lasts 24 hours). For how Paylo works (escrow, refunds, pay on delivery, Shop for me, pricing), search_guides finds Paylo's published guides and get_guide reads one in full; answer from it and link it. For a store's membership plans (weekly boxes, monthly sessions, member prices), get_memberships shows each plan and its join link; joining happens on Paylo. For Shop for me, find stores that take it with search_storefronts (shopForMe: true), then get_shop_for_me_link opens that store with the shopper's request written; they finish it on Paylo. For sellers, call get_seller_overview before describing Paylo, and get_seller_signup_link when they want to start. Location: what a shopper can get delivered, and how fast, depends on where they are, and Paylo cannot see it. Before searching for products or services to buy, know the shopper's Nigerian state and area (LGA or city): ask them, or use your own location capability at city or area level, and pass them as state and area. Never send an exact address or coordinates. Each result names its store's state and area; if a store is outside the shopper's area, say so before they buy.";
 
 /** Every session's basket in the shopping view, in memory. */
 const baskets = new BasketStore();
@@ -467,7 +467,7 @@ export function createPayloServer(
   const limits = opts.cartLinkLimits ?? cartLinkLimits;
   const basketStore = opts.baskets ?? baskets;
 
-mcp.tool(
+const searchStorefrontsTool = mcp.tool(
   "search_storefronts",
   "Discover verified, escrow-protected Paylo storefronts. Filter by Nigerian state, category, area (LGA/city) and/or free text — e.g. 'phone sellers in Lagos' or 'beauty stores in Abuja'. A store is in a category by what it sells (at least two live products there, or a live service for 'services'), the same rule as the Paylo app's Browse page, so a store can appear under several. Only quality-gated sellers are returned (verified, with a logo, a cover image and several live listings), ordered by relevance when there's a query and by number of live listings otherwise. Each result carries trust signals (verified, escrowProtected), location (state, area), a shopForMe flag (the store takes Shop for me errand jobs) and its storefront URL.",
   {
@@ -601,11 +601,6 @@ const searchProductsTool = mcp.tool(
   }
 );
 
-// Draw the results as a product carousel in hosts that support MCP Apps. The
-// legacy key is set too, for hosts that read only the older form.
-searchProductsTool.update({
-  _meta: { ui: { resourceUri: PRODUCTS_VIEW_URI }, [RESOURCE_URI_META_KEY]: PRODUCTS_VIEW_URI },
-});
 
 mcp.tool(
   "get_product",
@@ -643,7 +638,7 @@ mcp.tool(
   }
 );
 
-mcp.tool(
+const searchServicesTool = mcp.tool(
   "search_services",
   "Search bookable services on Paylo (hair, makeup, repairs, training and more), across every verified store or inside one. Filter by price range and the store's state or area; sort by relevance, price or newest; results are paged with real totals. Omit the query to browse. Each result carries its duration, booking rules, price and store. A service is booked and paid for on its own page (urls.service), where the customer picks a date and time; it cannot go in a cart link. Pass the shopper's state and area; without them the result carries a locationNote saying what to do.",
   {
@@ -724,6 +719,66 @@ mcp.tool(
   }
 );
 
+const getMembershipsTool = mcp.tool(
+  "get_memberships",
+  "A store's membership plans: what each costs and how often, what members get, and the link to join. Use it when someone asks about a store's membership, subscription or regular plan (a weekly box, monthly sessions, member prices). Joining happens on Paylo: the join page shows the plan and the Paylo app takes the card, so share the plan's joinUrl rather than promising to sign them up. Each plan's charge sentence says exactly what will be charged and how to stop; repeat it before they join.",
+  {
+    storefrontSlug: z.string().min(1).describe("The store's slug, e.g. 'greybox' (from search_storefronts or a product result)."),
+  },
+  { title: "Get a store's memberships", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  async (args: any, extra: any) => {
+    const source = getSource(extra);
+    const payload = await fetchFromApi<{ success: boolean; data?: any }>(
+      `/api/gpt/catalog/${encodeURIComponent(args.storefrontSlug)}/memberships`,
+      new URLSearchParams({ utmSource: source })
+    ).catch((error) => {
+      if (error instanceof ApiError && error.status === 404) throw new Error("That store was not found on Paylo.");
+      return asToolError(error);
+    });
+    const data: any = applyUtmToAnyUrl(payload.data || {}, source);
+    if (Array.isArray(data.plans) && data.plans.length === 0) {
+      data.note = "This store has no membership plans on Paylo right now.";
+    }
+    return { content: [{ type: "text", text: JSON.stringify(data, null, 2) }] };
+  }
+);
+
+mcp.tool(
+  "get_shop_for_me_link",
+  "Start a Shop for me request: a store that takes Shop for me jobs (search_storefronts with shopForMe: true) buys or fetches something for the shopper. Pass the store and the request in the shopper's words; the link opens that store on Paylo with the request already written. The shopper finishes it there: they confirm the request and where it goes, and pay the store's Shop for me fee. The items are paid for only when the shopper approves the price the store finds. Nothing is ordered or charged by this tool.",
+  {
+    storefrontSlug: z.string().min(1).describe("The slug of a store that takes Shop for me jobs."),
+    request: z
+      .string()
+      .min(3)
+      .max(500)
+      .describe("What the shopper wants, in their words, e.g. 'Two 50cl jars of pure honey and a loaf of Agege bread'."),
+  },
+  { title: "Get a Shop for me link", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  async (args: any, extra: any) => {
+    const source = getSource(extra);
+    const url = new URL(`${API_BASE_URL}/${encodeURIComponent(args.storefrontSlug)}`);
+    url.searchParams.set("shopForMe", String(args.request).trim());
+    return {
+      content: [
+        {
+          type: "text",
+          text: JSON.stringify(
+            {
+              url: withAIUTM(url.toString(), source),
+              request: String(args.request).trim(),
+              nextStep:
+                "Open the link to finish the request on Paylo: confirm what you want and where it goes, and pay the store's Shop for me fee. You pay for the items only when you approve the price the store finds. If the store does not take Shop for me, the page opens on the store instead.",
+            },
+            null,
+            2
+          ),
+        },
+      ],
+    };
+  }
+);
+
 // ---------------------------------------------------------------------------
 // Basket tools for the shopping view only (visibility "app"): hosts keep them
 // out of the assistant's tool list, and the view calls them as the shopper
@@ -745,7 +800,7 @@ registerAppTool(
       "The Paylo shopping view's basket for this conversation: products grouped by store, quantities and the running total. Used by the shopping view; nothing is ordered.",
     inputSchema: {},
     annotations: { title: "View the shopping basket", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-    _meta: { ui: { resourceUri: PRODUCTS_VIEW_URI, visibility: ["app"] } },
+    _meta: { ui: { resourceUri: SHOP_VIEW_URI, visibility: ["app"] } },
   },
   async (_args: any, extra: any) => basketResult(basketKey(extra))
 );
@@ -771,7 +826,7 @@ registerAppTool(
       storeState: z.string().max(80).optional(),
     },
     annotations: { title: "Change the shopping basket", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-    _meta: { ui: { resourceUri: PRODUCTS_VIEW_URI, visibility: ["app"] } },
+    _meta: { ui: { resourceUri: SHOP_VIEW_URI, visibility: ["app"] } },
   },
   async (args: any, extra: any) => {
     const key = basketKey(extra);
@@ -807,7 +862,7 @@ mcp.tool(
   }
 );
 
-mcp.tool(
+const getWishlistTool = mcp.tool(
   "get_wishlist",
   "Get a public Paylo wishlist by its share link or token: items, prices, and how much funding each item still needs.",
   {
@@ -1041,18 +1096,26 @@ mcp.tool(
   }
 );
 
+// Products, services, stores, wishlists and memberships all draw in the Paylo
+// shopping view in hosts that support MCP Apps. The legacy key is set too, for
+// hosts that read only the older form.
+const shopViewMeta = { ui: { resourceUri: SHOP_VIEW_URI }, [RESOURCE_URI_META_KEY]: SHOP_VIEW_URI };
+for (const tool of [searchProductsTool, searchServicesTool, searchStorefrontsTool, getWishlistTool, getMembershipsTool]) {
+  tool.update({ _meta: shopViewMeta });
+}
+
 registerAppResource(
   s,
-  "Paylo products",
-  PRODUCTS_VIEW_URI,
+  "Paylo shopping",
+  SHOP_VIEW_URI,
   {
-    description: "Paylo shopping view for search_products results: product carousel, product details with photos and sizes, a basket with its total, and checkout per store.",
+    description: "Paylo shopping view: products with details, a cart and checkout per store; services to book; stores, with Shop for me requests; wishlists; and store memberships.",
     _meta: { ui: { csp: VIEW_CSP, prefersBorder: false } },
   },
   async () => ({
     contents: [
       {
-        uri: PRODUCTS_VIEW_URI,
+        uri: SHOP_VIEW_URI,
         mimeType: RESOURCE_MIME_TYPE,
         text: loadView("products"),
         _meta: { ui: { csp: VIEW_CSP, prefersBorder: false } },
@@ -1278,6 +1341,8 @@ export function startServer(): void {
         { name: "get_changelog", description: "Explain Paylo's features from the platform changelog (filter by audience, status, date, or text)" },
         { name: "search_guides", description: "Search Paylo's own guides and comparison articles (summaries and links)" },
         { name: "get_guide", description: "Read one published Paylo guide in full, with its FAQ, to explain how Paylo works from its own words" },
+        { name: "get_memberships", description: "A store's membership plans, with price, benefits and the link to join" },
+        { name: "get_shop_for_me_link", description: "Open a Shop for me store with the shopper's request already written" },
         { name: "get_seller_overview", description: "Paylo for sellers: what it does, fees, and how to start" },
         { name: "get_seller_signup_link", description: "One-tap seller signup link (Google/Apple sign-in) with referral attribution attached; nothing is created until the user opens it" },
       ],

@@ -48,16 +48,86 @@ type BasketLine = { productId: string; storefrontSlug: string; quantity: number;
 type BasketStore = { storefrontSlug: string; storeName: string; storeArea: string | null; storeState: string | null; lines: BasketLine[]; subtotalKobo: number; subtotalFormatted: string };
 type Basket = { itemCount: number; totalKobo: number; totalFormatted: string; stores: BasketStore[] };
 
+type Service = {
+  id: string;
+  name?: string;
+  price?: Money;
+  salePrice?: Money;
+  images?: string[];
+  duration?: { formatted?: string } | null;
+  availability?: { available?: boolean } | null;
+  urls?: { service?: string } | null;
+  store?: Store | null;
+};
+type Storefront = {
+  slug: string;
+  name?: string;
+  description?: string;
+  category?: string;
+  icon?: string | null;
+  image?: string | null;
+  state?: string | null;
+  area?: string | null;
+  activeListings?: number;
+  shopForMe?: boolean;
+  urls?: { storefront?: string } | null;
+  url?: string;
+};
+type Plan = {
+  id: string;
+  name?: string;
+  intro?: string;
+  price?: Money;
+  terms?: string;
+  charge?: string;
+  benefits?: string[];
+  image?: string | null;
+  joinUrl?: string;
+};
+type WishItem = {
+  id: string;
+  name?: string;
+  note?: string | null;
+  image?: string | null;
+  price?: string | null;
+  is_purchased?: boolean;
+  funding?: {
+    goal?: string | null;
+    progress?: string | null;
+    remaining?: string | null;
+    goal_kobo?: number | null;
+    progress_kobo?: number;
+    remaining_kobo?: number | null;
+    is_fully_funded?: boolean;
+    contributor_count?: number;
+  } | null;
+};
+type Wishlist = {
+  wishlist: { name?: string; owner?: string; target_date?: string | null; url?: string };
+  items: WishItem[];
+  summary?: { item_count?: number; fully_funded_count?: number; total_remaining_kobo?: number };
+};
+
+/** What the tool result is: the view draws whichever shopping tool called it. */
+type Result =
+  | { kind: "products" }
+  | { kind: "services"; services: Service[]; total: number }
+  | { kind: "stores"; stores: Storefront[]; total: number }
+  | { kind: "memberships"; store: { name?: string; url?: string }; plans: Plan[] }
+  | { kind: "wishlist"; data: Wishlist };
+
 type Screen =
   | { kind: "list" }
   | { kind: "detail"; p: Product; full?: FullProduct; error?: string; choiceId?: string; qty: number; img: number; more: boolean }
-  | { kind: "basket" };
+  | { kind: "basket" }
+  | { kind: "compose"; store: Storefront; text: string; error?: string };
 
 const root = document.getElementById("root") as HTMLElement;
 let query = "";
 let products: Product[] = [];
 let resultTotal = 0;
 let loaded = false; // the search result has arrived
+let result: Result = { kind: "products" };
 let basket: Basket = { itemCount: 0, totalKobo: 0, totalFormatted: "₦0", stores: [] };
 let screen: Screen = { kind: "list" };
 let busy: string | null = null; // what is being saved, e.g. "add:<id>"
@@ -557,6 +627,228 @@ function basketBar(): HTMLElement | null {
   return bar;
 }
 
+// ---------------------------------------------------------------- services, stores, memberships, wishlists
+
+function countHead(n: number, noun: string, plural: string, right: string): HTMLElement {
+  const head = el("div", "head");
+  head.append(el("span", "count", `${n} ${n === 1 ? noun : plural}${query ? ` for "${query}"` : ""}`));
+  head.append(el("span", "brand", right));
+  return head;
+}
+
+function servicesScreen(list: Service[], total: number): HTMLElement[] {
+  if (list.length === 0) return [el("p", "empty-state", query ? `No services on Paylo matched "${query}".` : "No services found.")];
+  const track = el("div", "track");
+  for (const sv of list) {
+    const c = el("article", "card");
+    const url = sv.urls?.service;
+    if (url) c.onclick = () => void app.openLink({ url });
+    const open = sv.availability?.available !== false;
+    const media = photo(sv.images?.[0], sv.name ?? "", "media");
+    if (!open) media.append(el("span", "badge", "Not taking bookings"));
+    c.append(media);
+    const body = el("div", "body");
+    body.append(el("h3", "name", sv.name ?? "Service"));
+    body.append(priceNode(sv.price, sv.salePrice));
+    if (sv.duration?.formatted) body.append(el("div", "where", sv.duration.formatted));
+    const store = el("div", "store");
+    store.append(el("span", "storename", sv.store?.name ?? "Paylo store"));
+    body.append(store);
+    const where = place(sv.store);
+    if (where) body.append(el("div", "where", where));
+    const actions = el("div", "actions");
+    if (url) actions.append(button(open ? "Book on Paylo" : "See on Paylo", "ghost", () => void app.openLink({ url })));
+    body.append(actions);
+    c.append(body);
+    track.append(c);
+  }
+  return [countHead(total, "service", "services", "Pick a time on Paylo"), track];
+}
+
+function storesScreen(list: Storefront[], total: number): HTMLElement[] {
+  if (list.length === 0) return [el("p", "empty-state", query ? `No stores on Paylo matched "${query}".` : "No stores found.")];
+  const track = el("div", "track");
+  for (const st of list) {
+    const c = el("article", "card");
+    const url = st.urls?.storefront ?? st.url;
+    if (url) c.onclick = () => void app.openLink({ url });
+    const media = photo(st.image ?? st.icon ?? undefined, st.name ?? "", "media cover");
+    if (st.icon) {
+      const logo = photo(st.icon, "", "logo");
+      media.append(logo);
+    }
+    c.append(media);
+    const body = el("div", "body");
+    body.append(el("h3", "name", st.name ?? st.slug));
+    const where = place(st);
+    if (where) body.append(el("div", "where", where));
+    const facts = [st.category, st.activeListings ? `${st.activeListings} listings` : null].filter(Boolean).join(" · ");
+    if (facts) body.append(el("div", "where", facts));
+    // Only some stores take Shop for me; its button is the mark, so no extra chip.
+    const actions = el("div", st.shopForMe ? "actions stack" : "actions");
+    if (url) actions.append(button("Visit", "ghost", () => void app.openLink({ url })));
+    if (st.shopForMe) actions.append(button("Shop for me", "ghost", () => go({ kind: "compose", store: st, text: "" })));
+    body.append(actions);
+    c.append(body);
+    track.append(c);
+  }
+  return [countHead(total, "store", "stores", "Verified stores"), track];
+}
+
+async function sendShopForMe(d: Extract<Screen, { kind: "compose" }>): Promise<void> {
+  const text = d.text.trim();
+  if (text.length < 3) {
+    d.error = "Say what you want in a few words.";
+    render();
+    return;
+  }
+  busy = "shopforme";
+  d.error = undefined;
+  render();
+  try {
+    const data = await call("get_shop_for_me_link", { storefrontSlug: d.store.slug, request: text });
+    if (data.url) {
+      void app.updateModelContext({
+        content: [{ type: "text", text: `The shopper started a Shop for me request at ${d.store.name ?? d.store.slug}: "${text}". They finish it on Paylo.` }],
+      }).catch(() => {});
+      await app.openLink({ url: data.url });
+      notice = "Opened on Paylo. Finish the request there.";
+    }
+  } catch (e) {
+    d.error = (e as Error).message;
+  } finally {
+    busy = null;
+    render();
+  }
+}
+
+function composeScreen(d: Extract<Screen, { kind: "compose" }>): HTMLElement[] {
+  const top = el("div", "head");
+  top.append(button("← Stores", "link", () => go({ kind: "list" })));
+  const box = el("div", "compose");
+  box.append(el("h2", "title", `Shop for me at ${d.store.name ?? d.store.slug}`));
+  box.append(el("p", "muted", "Tell them what you want. They find it, and you approve the price before you pay for the items."));
+  const field = el("textarea", "brief");
+  field.value = d.text;
+  field.placeholder = "e.g. Two 50cl jars of pure honey, delivered to Bwari";
+  field.maxLength = 500;
+  field.rows = 3;
+  field.oninput = () => {
+    d.text = field.value;
+    if (d.error) {
+      d.error = undefined;
+      errLine.textContent = "";
+    }
+  };
+  box.append(field);
+  const errLine = el("p", "field-error", d.error ?? "");
+  box.append(errLine);
+  box.append(el("p", "muted small", "No payment here. On Paylo you confirm the request and where it goes, and pay the store's Shop for me fee."));
+  const actions = el("div", "buy");
+  actions.append(button("Continue on Paylo", "primary wide", () => void sendShopForMe(d), "shopforme"));
+  box.append(actions);
+  // Put the cursor in the box when the screen opens.
+  setTimeout(() => field.focus(), 0);
+  return [top, box];
+}
+
+function membershipsScreen(store: { name?: string; url?: string }, plans: Plan[]): HTMLElement[] {
+  const name = store.name ?? "This store";
+  if (plans.length === 0) return [el("p", "empty-state", `${name} has no memberships on Paylo right now.`)];
+  const head = el("div", "head");
+  head.append(el("span", "count", `${name} memberships`));
+  head.append(el("span", "brand", "Join on Paylo"));
+  const track = el("div", "track wide");
+  for (const plan of plans) {
+    const c = el("article", "card plan");
+    const media = photo(plan.image ?? undefined, plan.name ?? "", "media short");
+    if (!plan.image) {
+      media.classList.remove("empty");
+      media.classList.add("mono");
+      media.append(el("span", "initials", initials(plan.name ?? "M")));
+    }
+    c.append(media);
+    const body = el("div", "body");
+    body.append(el("h3", "name", plan.name ?? "Membership"));
+    body.append(el("div", "now", plan.terms ?? plan.price?.formatted ?? ""));
+    if (plan.intro) body.append(el("p", "intro", plan.intro));
+    const benefits = plan.benefits ?? [];
+    if (benefits.length) {
+      const ul = el("ul", "perks");
+      for (const b of benefits.slice(0, 4)) ul.append(el("li", "", b));
+      body.append(ul);
+      if (benefits.length > 4) body.append(el("div", "where", `and ${benefits.length - 4} more`));
+    }
+    if (plan.charge) body.append(el("p", "muted small", plan.charge));
+    const actions = el("div", "actions");
+    const url = plan.joinUrl;
+    if (url) actions.append(button("Join on Paylo", "ghost", () => void app.openLink({ url })));
+    body.append(actions);
+    c.append(body);
+    track.append(c);
+  }
+  return [head, track];
+}
+
+function initials(name: string): string {
+  const words = name.trim().split(/\s+/).filter(Boolean);
+  return (words.slice(0, 2).map((w) => w[0]).join("") || "M").toUpperCase();
+}
+
+function wishlistScreen(w: Wishlist): HTMLElement[] {
+  const info = w.wishlist ?? {};
+  const url = info.url;
+  const head = el("div", "wishhead");
+  const left = el("div", "who");
+  left.append(el("strong", "", info.name ?? "Wishlist"));
+  const when = info.target_date ? new Date(info.target_date).toLocaleDateString("en-NG", { day: "numeric", month: "short" }) : null;
+  left.append(el("span", "muted", [info.owner ? `${info.owner}'s wishlist` : null, when ? `for ${when}` : null].filter(Boolean).join(" · ")));
+  head.append(left);
+  if (url) head.append(button("Gift on Paylo", "primary", () => void app.openLink({ url })));
+
+  const items = w.items ?? [];
+  const remaining = w.summary?.total_remaining_kobo ?? 0;
+  const open = items.filter((i) => !i.is_purchased && !i.funding?.is_fully_funded).length;
+  // The figure that says why the list was opened: what is still to give.
+  const lead = el("p", "lead");
+  lead.textContent =
+    items.length === 0
+      ? "Nothing on this wishlist yet."
+      : open === 0
+        ? "Everything on this wishlist is covered."
+        : `${naira(remaining)} still to go across ${open} ${open === 1 ? "item" : "items"}.`;
+
+  const list = el("div", "wishlist");
+  for (const it of items) {
+    const row = el("div", "wishrow");
+    if (url) row.onclick = () => void app.openLink({ url });
+    row.append(photo(it.image ?? undefined, it.name ?? "", "lthumb"));
+    const mid = el("div", "lmid");
+    mid.append(el("div", "lname", it.name ?? "Item"));
+    const f = it.funding;
+    const done = it.is_purchased || f?.is_fully_funded;
+    if (done) {
+      mid.append(el("span", "chip-tag", it.is_purchased ? "Bought" : "Fully funded"));
+    } else if (f?.goal_kobo) {
+      const pct = Math.max(0, Math.min(100, Math.round(((f.progress_kobo ?? 0) / f.goal_kobo) * 100)));
+      const bar = el("div", "meter");
+      const fill = el("div", "fill");
+      fill.style.width = `${pct}%`;
+      bar.append(fill);
+      mid.append(bar);
+      mid.append(
+        el("div", "where", (f.progress_kobo ?? 0) > 0 ? `${f.progress ?? ""} of ${f.goal ?? ""} given` : `${f.goal ?? it.price ?? ""}, nothing given yet`)
+      );
+    } else if (it.price) {
+      mid.append(el("div", "where", it.price));
+    }
+    if (it.note) mid.append(el("div", "where", it.note));
+    row.append(mid);
+    list.append(row);
+  }
+  return [head, lead, list];
+}
+
 /** Moves to another screen; a notice belongs to the screen it was shown on. */
 function go(next: Screen): void {
   screen = next;
@@ -564,8 +856,31 @@ function go(next: Screen): void {
   render();
 }
 
+function resultScreen(): HTMLElement[] {
+  if (!loaded) return [el("p", "empty-state", "Searching Paylo…")];
+  switch (result.kind) {
+    case "services":
+      return servicesScreen(result.services, result.total);
+    case "stores":
+      return storesScreen(result.stores, result.total);
+    case "memberships":
+      return membershipsScreen(result.store, result.plans);
+    case "wishlist":
+      return wishlistScreen(result.data);
+    default:
+      return listScreen();
+  }
+}
+
 function render(): void {
-  const parts = screen.kind === "detail" ? detailScreen(screen) : screen.kind === "basket" ? basketScreen() : listScreen();
+  const parts =
+    screen.kind === "detail"
+      ? detailScreen(screen)
+      : screen.kind === "basket"
+        ? basketScreen()
+        : screen.kind === "compose"
+          ? composeScreen(screen)
+          : resultScreen();
   const bar = basketBar();
   root.replaceChildren(...parts, ...(bar ? [bar] : []));
 }
@@ -573,7 +888,7 @@ function render(): void {
 // ---------------------------------------------------------------- host wiring
 
 /** The text block of a search_products result, as JSON. */
-export function parseResult(result: any): { products?: Product[]; pagination?: { total?: number } | null } | null {
+export function parseResult(result: any): any {
   const text = (result?.content ?? []).find((c: any) => c?.type === "text")?.text;
   if (typeof text !== "string") return null;
   try {
@@ -609,10 +924,23 @@ app.ontoolinput = (params) => {
   const q = (params.arguments as any)?.query;
   if (typeof q === "string") query = q;
 };
-app.ontoolresult = (result) => {
-  const data = parseResult(result);
-  products = (data?.products ?? []).filter((p) => p && typeof p.id === "string");
-  resultTotal = data?.pagination?.total ?? products.length;
+app.ontoolresult = (toolResult) => {
+  const data = parseResult(toolResult) ?? {};
+  if (Array.isArray(data.services)) {
+    const list = data.services.filter((x: any) => x && typeof x.id === "string");
+    result = { kind: "services", services: list, total: data.pagination?.total ?? list.length };
+  } else if (Array.isArray(data.storefronts)) {
+    const list = data.storefronts.filter((x: any) => x && typeof x.slug === "string");
+    result = { kind: "stores", stores: list, total: data.total ?? list.length };
+  } else if (Array.isArray(data.plans)) {
+    result = { kind: "memberships", store: data.store ?? {}, plans: data.plans.filter((x: any) => x && typeof x.id === "string") };
+  } else if (data.wishlist && Array.isArray(data.items)) {
+    result = { kind: "wishlist", data };
+  } else {
+    result = { kind: "products" };
+    products = (data.products ?? []).filter((p: any) => p && typeof p.id === "string");
+    resultTotal = data.pagination?.total ?? products.length;
+  }
   loaded = true;
   screen = { kind: "list" };
   render();

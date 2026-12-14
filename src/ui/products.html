@@ -48,7 +48,9 @@
     border-radius: var(--radius); overflow: hidden; display: flex; flex-direction: column; cursor: pointer;
   }
   .media { position: relative; aspect-ratio: 1 / 1; background: var(--line); }
-  .media img, .hero img, .thumb img, .lthumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .media { overflow: hidden; }
+  .media img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
+  .hero img, .thumb img, .lthumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
   .empty { position: relative; }
   .empty::after {
     content: "No photo"; position: absolute; inset: 0; display: grid; place-items: center;
@@ -77,6 +79,7 @@
     cursor: pointer; border: 1px solid var(--line); background: transparent; color: var(--text);
   }
   .actions > button { flex: 1; }
+  .actions.stack { flex-direction: column; }
   /* One filled action per screen, ink on the ground, as the buyer app's Checkout. */
   button.primary { background: var(--text); color: var(--raised); border-color: transparent; border-radius: 12px; padding: 9px 16px; }
   button.wide { flex: 1; }
@@ -123,10 +126,59 @@
   .total { font-size: 18px; }
   .line { display: grid; grid-template-columns: 44px minmax(0, 1fr) auto; gap: 10px; align-items: center; }
   .lthumb { width: 44px; height: 44px; border-radius: 8px; overflow: hidden; background: var(--line); }
+  .lthumb.empty::after { content: ""; }
   .lname { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .lprice { font-size: 12.5px; }
   .line .stepper { flex: none; }
   .storefoot { display: flex; gap: 10px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+
+  /* Stores */
+  .media.cover { aspect-ratio: 16 / 10; overflow: visible; }
+  .media.cover > img { border-radius: 0; }
+  .logo {
+    position: absolute; left: 10px; bottom: -14px; width: 36px; height: 36px; border-radius: 10px;
+    overflow: hidden; background: var(--raised); border: 2px solid var(--card);
+  }
+  .logo img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .card:has(.logo) .body { padding-top: 20px; }
+  .chip-tag {
+    align-self: flex-start; font-size: 11.5px; font-weight: 600; padding: 2px 8px; border-radius: 999px;
+    border: 1px solid var(--line); color: var(--text);
+  }
+
+  /* Shop for me request */
+  .compose { display: flex; flex-direction: column; gap: 8px; }
+  textarea.brief {
+    font: inherit; font-size: 14px; color: var(--text); background: var(--card); border: 1px solid var(--line);
+    border-radius: 12px; padding: 10px 12px; resize: vertical; min-height: 84px;
+  }
+  textarea.brief:focus { outline: 2px solid var(--text); outline-offset: 1px; }
+  .field-error { margin: 0; min-height: 0; font-size: 12.5px; color: var(--color-text-danger, #c0392b); }
+  .field-error:empty { display: none; }
+
+  /* Memberships */
+  .track.wide { grid-auto-columns: 250px; }
+  .media.short { aspect-ratio: 16 / 9; }
+  .media.mono { display: grid; place-items: center; }
+  .initials { font-size: 28px; font-weight: 700; color: var(--muted); letter-spacing: 1px; }
+  .plan .now { font-size: 15px; font-weight: 700; }
+  .intro {
+    margin: 0; font-size: 12.5px; color: var(--muted);
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+  }
+  .perks { margin: 2px 0 0; padding-left: 18px; font-size: 12.5px; display: flex; flex-direction: column; gap: 2px; }
+
+  /* Wishlists */
+  .wishhead { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 0 2px; }
+  .lead { margin: 0 2px; font-size: 15px; font-weight: 600; }
+  .wishlist { display: flex; flex-direction: column; gap: 10px; }
+  .wishrow {
+    display: grid; grid-template-columns: 44px minmax(0, 1fr); gap: 10px; align-items: center; cursor: pointer;
+    background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 8px 10px;
+  }
+  .wishrow .lmid { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+  .meter { height: 6px; border-radius: 999px; background: var(--line); overflow: hidden; }
+  .meter .fill { height: 100%; background: var(--text); border-radius: 999px; }
 
   /* The basket bar: always last, so the total shows on every screen. */
   .bar {

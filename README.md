@@ -57,6 +57,8 @@ Email [support@usepaylo.com](mailto:support@usepaylo.com) or visit the [Paylo he
 | `get_changelog` | Explain Paylo's features from the platform changelog |
 | `search_guides` | Search Paylo's own guides and comparison articles (summaries and links) |
 | `get_guide` | Read one published Paylo guide in full, with its FAQ, so answers about escrow, refunds, pay on delivery or Shop for me come from Paylo's own words |
+| `get_memberships` | A store's membership plans: price, how often, what members get, and the link to join on Paylo |
+| `get_shop_for_me_link` | Open a store that takes Shop for me jobs with the shopper's request already written; they finish it on Paylo |
 | `get_seller_overview` | Paylo for sellers: what it does, fees, and how to start |
 | `get_seller_signup_link` | One-tap seller signup link (Google/Apple sign-in) with referral attribution; nothing is created until the user opens it |
 

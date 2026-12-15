@@ -1,6 +1,8 @@
 # Paylo MCP Server
 ### The Commerce Discovery Gateway for AI Agents
 
+[![Callability](https://www.blitzscout.io/badge/paylo.svg?v=callability)](https://www.blitzscout.io/paylo)
+
 The **Paylo MCP Server** connects AI assistants to [Paylo](https://usepaylo.com), a Nigerian commerce platform, via the [Model Context Protocol](https://modelcontextprotocol.io).
 
 - **Shoppers:** search verified Paylo stores, products and services by name, category, price, state and area; get a link to a ready basket to pay for on Paylo; and read shared gift wishlists.

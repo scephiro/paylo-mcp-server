@@ -242,14 +242,16 @@ describe("the backend secret (MCP_SECRET)", () => {
     assert.equal(await sentSecret(), "new-value");
   });
 
-  test("the old names are no longer read", async () => {
+  test("the old names still work while a host is switched over", async () => {
     process.env.GPT_API_SECRET = "old-value";
+    assert.equal(await sentSecret(), "old-value");
+    delete process.env.GPT_API_SECRET;
     process.env.PAYLO_GPT_API_SECRET = "older-value";
-    assert.equal(mcpSecret(), "");
-    assert.equal(await sentSecret(), undefined);
+    fetchInits = [];
+    assert.equal(await sentSecret(), "older-value");
   });
 
-  test("MCP_SECRET is the one sent when an old name is also set", async () => {
+  test("MCP_SECRET wins when an old name is also set", async () => {
     process.env.MCP_SECRET = "new-value";
     process.env.GPT_API_SECRET = "old-value";
     process.env.PAYLO_GPT_API_SECRET = "older-value";

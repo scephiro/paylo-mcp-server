@@ -18,12 +18,12 @@ dotenv.config();
 
 const API_BASE_URL = (process.env.PAYLO_API_BASE_URL || "https://usepaylo.com").replace(/\/$/, "");
 /**
- * The shared secret usepaylo.com/api/gpt/* expects. Not a model key. Called
- * GPT_API_SECRET (or PAYLO_GPT_API_SECRET) until 2026-12-21; those names are no
- * longer read.
+ * The shared secret usepaylo.com/api/gpt/* expects. Not a model key. MCP_SECRET is
+ * the name; the two older names are still read so a host can be switched over
+ * without downtime. Drop them once every host sets MCP_SECRET.
  */
 export function mcpSecret(env: NodeJS.ProcessEnv = process.env): string {
-  return env.MCP_SECRET || "";
+  return env.MCP_SECRET || env.PAYLO_GPT_API_SECRET || env.GPT_API_SECRET || "";
 }
 const PORT = Number(process.env.MCP_PORT || 3030);
 const HOST = process.env.MCP_HOST || "0.0.0.0";

@@ -13,6 +13,7 @@ import {
   CART_DELIVERY_CHECK,
   SHOP_VIEW_URI,
   VIEW_CSP,
+  mcpSecret,
 } from "../src/server.js";
 import { BasketStore, BASKET_LIMITS } from "../src/basket.js";
 
@@ -215,6 +216,53 @@ describe("get_seller_overview", () => {
 // ---------------------------------------------------------------------------
 // Buyer-side tool behaviour unchanged
 // ---------------------------------------------------------------------------
+
+describe("the backend secret (MCP_SECRET)", () => {
+  const NAMES = ["MCP_SECRET", "PAYLO_GPT_API_SECRET", "GPT_API_SECRET"] as const;
+  let saved: Record<string, string | undefined> = {};
+  beforeEach(() => {
+    saved = Object.fromEntries(NAMES.map((n) => [n, process.env[n]]));
+    for (const n of NAMES) delete process.env[n];
+  });
+  afterEach(() => {
+    for (const n of NAMES) {
+      if (saved[n] === undefined) delete process.env[n];
+      else process.env[n] = saved[n];
+    }
+  });
+
+  async function sentSecret(): Promise<string | undefined> {
+    const { client } = await connect();
+    await client.callTool({ name: "get_seller_overview", arguments: {} });
+    return (fetchInits[0]?.headers as Record<string, string> | undefined)?.["x-gpt-api-secret"];
+  }
+
+  test("MCP_SECRET is sent to the backend", async () => {
+    process.env.MCP_SECRET = "new-value";
+    assert.equal(await sentSecret(), "new-value");
+  });
+
+  test("the old names still work while a host is switched over", async () => {
+    process.env.GPT_API_SECRET = "old-value";
+    assert.equal(await sentSecret(), "old-value");
+    delete process.env.GPT_API_SECRET;
+    process.env.PAYLO_GPT_API_SECRET = "older-value";
+    fetchInits = [];
+    assert.equal(await sentSecret(), "older-value");
+  });
+
+  test("MCP_SECRET wins when an old name is also set", async () => {
+    process.env.MCP_SECRET = "new-value";
+    process.env.GPT_API_SECRET = "old-value";
+    process.env.PAYLO_GPT_API_SECRET = "older-value";
+    assert.equal(await sentSecret(), "new-value");
+  });
+
+  test("with none set, no secret header is sent", async () => {
+    assert.equal(mcpSecret(), "");
+    assert.equal(await sentSecret(), undefined);
+  });
+});
 
 describe("buyer tools", () => {
   test("get_categories proxies to the catalog endpoint as before", async () => {

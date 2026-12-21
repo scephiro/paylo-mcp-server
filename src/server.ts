@@ -17,7 +17,14 @@ import { BasketStore, BASKET_LIMITS } from "./basket.js";
 dotenv.config();
 
 const API_BASE_URL = (process.env.PAYLO_API_BASE_URL || "https://usepaylo.com").replace(/\/$/, "");
-const GPT_API_SECRET = process.env.PAYLO_GPT_API_SECRET || process.env.GPT_API_SECRET || "";
+/**
+ * The shared secret usepaylo.com/api/gpt/* expects. Not a model key. MCP_SECRET is
+ * the name; the two older names are still read so a host can be switched over
+ * without downtime. Drop them once every host sets MCP_SECRET.
+ */
+export function mcpSecret(env: NodeJS.ProcessEnv = process.env): string {
+  return env.MCP_SECRET || env.PAYLO_GPT_API_SECRET || env.GPT_API_SECRET || "";
+}
 const PORT = Number(process.env.MCP_PORT || 3030);
 const HOST = process.env.MCP_HOST || "0.0.0.0";
 
@@ -266,8 +273,9 @@ async function requestApi<T>(path: string, search: URLSearchParams, body?: unkno
   const headers: Record<string, string> = {
     Accept: "application/json",
   };
-  if (GPT_API_SECRET) {
-    headers["x-gpt-api-secret"] = GPT_API_SECRET;
+  const secret = mcpSecret();
+  if (secret) {
+    headers["x-gpt-api-secret"] = secret;
   }
   if (body !== undefined) {
     headers["Content-Type"] = "application/json";

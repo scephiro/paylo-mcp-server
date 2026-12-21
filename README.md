@@ -94,7 +94,7 @@ npm run build
 Set environment variables:
 
 ```env
-GPT_API_SECRET=your_backend_secret
+MCP_SECRET=your_backend_secret
 PAYLO_API_BASE_URL=https://usepaylo.com   # default
 MCP_PORT=3030                              # default
 ```
@@ -113,7 +113,7 @@ The server listens on `http://0.0.0.0:3030`. Connect via Streamable HTTP at `/mc
 
 ```bash
 docker run -p 3030:3030 \
-  -e GPT_API_SECRET=your_secret \
+  -e MCP_SECRET=your_secret \
   ghcr.io/scephiro/paylo-mcp-server:latest
 ```
 

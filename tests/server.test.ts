@@ -151,6 +151,23 @@ describe("tool list", () => {
 // Signup link tool
 // ---------------------------------------------------------------------------
 
+describe("prompts", () => {
+  test("each prompt has a title and description, and fills in what the user gave", async () => {
+    const { client } = await connect();
+    const { prompts } = await client.listPrompts();
+    assert.deepEqual(
+      prompts.map((p) => p.name),
+      ["find_products", "book_service", "how_paylo_protects_buyers", "start_selling"]
+    );
+    for (const p of prompts) assert.ok(p.title && p.description, p.name);
+
+    const text = async (args: Record<string, string>) =>
+      ((await client.getPrompt({ name: "find_products", arguments: args })).messages[0].content as any).text;
+    assert.match(await text({ item: "perfume", location: "Lagos", budget: "50000" }), /perfume .* in Lagos, for ₦50000 or less\./);
+    assert.doesNotMatch(await text({ item: "perfume", location: "Lagos" }), /₦|undefined/);
+  });
+});
+
 describe("get_seller_signup_link", () => {
   beforeEach(() => {
     fetchResponse = {

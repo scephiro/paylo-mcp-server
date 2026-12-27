@@ -2,6 +2,8 @@
 
 import dotenv from "dotenv";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createMcpExpressApp } from "@modelcontextprotocol/sdk/server/express.js";
 import { SSEServerTransport } from "@modelcontextprotocol/sdk/server/sse.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
@@ -27,6 +29,17 @@ export function mcpSecret(env: NodeJS.ProcessEnv = process.env): string {
 }
 const PORT = Number(process.env.MCP_PORT || 3030);
 const HOST = process.env.MCP_HOST || "0.0.0.0";
+
+/** The one version number, from package.json: it sits one level above both src/
+ *  and build/. The handshake, /health and the server card all report it. */
+export const SERVER_VERSION: string = JSON.parse(
+  readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "package.json"), "utf8")
+).version;
+
+/** A client that vanishes never sends DELETE, so quiet sessions are dropped
+ *  after a day, the same life as a basket. The client then gets a 404 and
+ *  starts a new session, as it does after a redeploy. */
+export const SESSION_IDLE_MS = 24 * 60 * 60 * 1000;
 
 const sessionToSource = new Map<string, string>();
 const transports: Record<string, SSEServerTransport> = {};
@@ -465,10 +478,10 @@ export function createPayloServer(
     {
       name: "paylo-catalog-mcp",
       title: "Paylo",
-      version: "1.0.0",
+      version: SERVER_VERSION,
       websiteUrl: "https://usepaylo.com",
     } as any,
-    { capabilities: { tools: {}, resources: {} }, instructions: SERVER_INSTRUCTIONS }
+    { capabilities: { tools: {}, resources: {}, prompts: {} }, instructions: SERVER_INSTRUCTIONS }
   );
   const mcp: any = s;
   const getSource = opts.resolveSource ?? sourceFromExtra;
@@ -1156,7 +1169,86 @@ mcp.resource(
   }
 );
 
+const userPrompt = (text: string) => ({ messages: [{ role: "user" as const, content: { type: "text" as const, text } }] });
+
+s.registerPrompt(
+  "find_products",
+  {
+    title: "Find something to buy",
+    description: "Search verified Nigerian sellers for a product near you, within a budget.",
+    argsSchema: {
+      item: z.string().describe("What to look for, e.g. 'perfume' or 'ankara dress'."),
+      location: z.string().describe("Nigerian state, and area if known, e.g. 'Lekki, Lagos'."),
+      budget: z.string().optional().describe("Most to spend, in naira, e.g. '50000'."),
+    },
+  },
+  ({ item, location, budget }) =>
+    userPrompt(`Find me ${item} from Paylo sellers in ${location}${budget ? `, for ₦${budget} or less` : ""}. Compare the best options by price and store.`)
+);
+
+s.registerPrompt(
+  "book_service",
+  {
+    title: "Find a service to book",
+    description: "Search verified Nigerian businesses for a service you can book near you.",
+    argsSchema: {
+      service: z.string().describe("The service, e.g. 'makeup artist' or 'home cleaning'."),
+      location: z.string().describe("Nigerian state, and area if known, e.g. 'Wuse, Abuja'."),
+    },
+  },
+  ({ service, location }) => userPrompt(`Find ${service} I can book on Paylo in ${location}, with prices.`)
+);
+
+s.registerPrompt(
+  "how_paylo_protects_buyers",
+  {
+    title: "How Paylo protects your money",
+    description: "Escrow, refunds and pay on delivery, explained from Paylo's own guides.",
+  },
+  () => userPrompt("How does Paylo protect my money if a seller doesn't deliver? Use Paylo's own guides and link the one you used.")
+);
+
+s.registerPrompt(
+  "start_selling",
+  {
+    title: "Open a Paylo store",
+    description: "What Paylo costs for your kind of business, and how to start.",
+    argsSchema: { business: z.string().describe("What you sell and where, e.g. 'clothes on Instagram, from Abuja'.") },
+  },
+  ({ business }) => userPrompt(`I sell ${business}. What would Paylo cost me, which plan fits, and how do I open a store?`)
+);
+
   return s;
+}
+
+/** The tools and prompts an assistant sees, read from the server itself so the
+ *  public server card cannot drift from it. Tools marked for the shopping view
+ *  only are left out. */
+async function describeServer() {
+  const s = createPayloServer();
+  const client = new Client({ name: "paylo-server-card", version: SERVER_VERSION });
+  const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+  await Promise.all([s.connect(serverSide), client.connect(clientSide)]);
+  try {
+    const [{ tools }, { prompts }] = await Promise.all([client.listTools(), client.listPrompts()]);
+    return {
+      tools: tools
+        .filter((t) => {
+          const visibility = (t._meta as any)?.ui?.visibility;
+          return !Array.isArray(visibility) || visibility.includes("model");
+        })
+        .map(({ name, title, description, inputSchema, annotations }) => ({
+          name,
+          title: title ?? annotations?.title,
+          description,
+          inputSchema,
+          annotations,
+        })),
+      prompts,
+    };
+  } finally {
+    await client.close();
+  }
 }
 
 type ChangelogEntryData = {
@@ -1225,23 +1317,18 @@ function formatNaira(kobo: unknown): string | null {
   return `₦${(kobo / 100).toLocaleString("en-NG", { maximumFractionDigits: 2 })}`;
 }
 
-/** Boot the Express app with SSE + Streamable HTTP transports. Called by
- *  index.ts; importing this module has no side effects beyond dotenv, so
- *  tests can import createPayloServer and helpers directly. */
-export function startServer(): void {
-  const server = createPayloServer();
-
-  server.server.onerror = (error) => {
-    console.error("MCP server error:", error);
-  };
-
+/** The Express app with SSE + Streamable HTTP transports, not yet listening.
+ *  Importing this module has no side effects beyond dotenv, so tests can use
+ *  this, createPayloServer and the helpers directly. */
+export function createApp(opts: { sessionIdleMs?: number } = {}) {
+  const sessionIdleMs = opts.sessionIdleMs ?? SESSION_IDLE_MS;
   const app = createMcpExpressApp({ host: HOST });
 
   app.get("/health", (_req: any, res: any) => {
     res.json({
       ok: true,
       service: "paylo-catalog-mcp",
-      version: "1.0.1",
+      version: SERVER_VERSION,
       apiBaseUrl: API_BASE_URL,
       usingApiKeyMap: apiKeyToSource.size > 0,
     });
@@ -1268,7 +1355,11 @@ export function startServer(): void {
         sessionToSource.delete(sid);
       };
 
-      await server.connect(transport);
+      // One server per connection: a server holds a single transport, so a
+      // shared one refused every client after the first.
+      const s = createPayloServer();
+      s.server.onerror = (error) => console.error("MCP server error:", error);
+      await s.connect(transport);
     } catch (error) {
       console.error("Failed to establish SSE transport:", error);
       if (!res.headersSent) {
@@ -1343,42 +1434,43 @@ export function startServer(): void {
     res.type("text/plain").send(token);
   });
 
-  app.get("/.well-known/mcp/server-card.json", (_req: any, res: any) => {
-    res.json({
-      name: "Paylo",
-      version: "1.0.0",
-      description:
-        "Paylo is a Nigerian commerce platform: verified sellers, escrow-protected payments. Search storefronts, products and services across every store, hand a shopper a ready basket to pay for on Paylo, explain Paylo for sellers (fees, Instagram/WhatsApp import, custom domains), and mint one-tap seller signup links.",
-      url: `https://mcp.usepaylo.com`,
-      tools: [
-        { name: "search_storefronts", description: "Search active Paylo storefronts by name, keyword, or category" },
-        { name: "get_storefront", description: "Get full catalog summary and stats for a storefront by slug" },
-        { name: "search_products", description: "Search products across all stores or within one, with price, location and stock filters" },
-        { name: "get_product", description: "Get one product in full, with its variants and options" },
-        { name: "search_services", description: "Search bookable services across all stores or within one, with price and location filters" },
-        { name: "get_cart_link", description: "Turn chosen products into a link to a ready basket; nothing is ordered or charged until the shopper pays on Paylo" },
-        { name: "get_categories", description: "List Paylo's browse categories with store and item counts, or one store's own categories" },
-        { name: "get_wishlist", description: "Get a public wishlist by share link or token, with item funding progress" },
-        { name: "get_changelog", description: "Explain Paylo's features from the platform changelog (filter by audience, status, date, or text)" },
-        { name: "search_guides", description: "Search Paylo's own guides and comparison articles (summaries and links)" },
-        { name: "get_guide", description: "Read one published Paylo guide in full, with its FAQ, to explain how Paylo works from its own words" },
-        { name: "get_memberships", description: "A store's membership plans, with price, benefits and the link to join" },
-        { name: "get_shop_for_me_link", description: "Open a Shop for me store with the shopper's request already written" },
-        { name: "get_seller_overview", description: "Paylo for sellers: what it does, fees, and how to start" },
-        { name: "get_seller_signup_link", description: "One-tap seller signup link (Google/Apple sign-in) with referral attribution attached; nothing is created until the user opens it" },
-      ],
-    });
+  let described: ReturnType<typeof describeServer> | null = null;
+  app.get("/.well-known/mcp/server-card.json", async (_req: any, res: any) => {
+    try {
+      const { tools, prompts } = await (described ??= describeServer());
+      res.json({
+        name: "Paylo",
+        version: SERVER_VERSION,
+        description:
+          "Paylo is a Nigerian commerce platform: verified sellers, escrow-protected payments. Search storefronts, products and services across every store, hand a shopper a ready basket to pay for on Paylo, explain Paylo for sellers (fees, Instagram/WhatsApp import, custom domains), and mint one-tap seller signup links.",
+        url: "https://mcp.usepaylo.com",
+        tools,
+        prompts,
+      });
+    } catch (error) {
+      described = null;
+      console.error("Failed to build the server card:", error);
+      res.status(500).json({ error: "Server card unavailable" });
+    }
   });
 
-  const httpSessions = new Map<string, { transport: StreamableHTTPServerTransport; server: McpServer }>();
+  const httpSessions = new Map<string, { transport: StreamableHTTPServerTransport; lastSeen: number }>();
+
+  setInterval(() => {
+    const cutoff = Date.now() - sessionIdleMs;
+    for (const { transport, lastSeen } of httpSessions.values()) {
+      if (lastSeen < cutoff) transport.close().catch((error) => console.error("Failed to close idle session:", error));
+    }
+  }, Math.min(sessionIdleMs, 10 * 60_000)).unref();
 
   async function handleStreamableHttp(req: any, res: any): Promise<void> {
     try {
       const sessionId = req.headers["mcp-session-id"] as string | undefined;
 
       if (sessionId && httpSessions.has(sessionId)) {
-        const { transport } = httpSessions.get(sessionId)!;
-        await transport.handleRequest(req, res, req.body);
+        const session = httpSessions.get(sessionId)!;
+        session.lastSeen = Date.now();
+        await session.transport.handleRequest(req, res, req.body);
         return;
       }
 
@@ -1399,7 +1491,7 @@ export function startServer(): void {
       const transport = new StreamableHTTPServerTransport({
         sessionIdGenerator: () => randomUUID(),
         onsessioninitialized: (sid) => {
-          httpSessions.set(sid, { transport, server: s });
+          httpSessions.set(sid, { transport, lastSeen: Date.now() });
           // Seed attribution from the user-agent; clientInfo (below) overrides
           // it once initialize completes.
           if (!sessionToSource.has(sid)) {
@@ -1436,7 +1528,12 @@ export function startServer(): void {
   app.get("/mcp", handleStreamableHttp);
   app.delete("/mcp", handleStreamableHttp);
 
-  app.listen(PORT, () => {
+  return app;
+}
+
+/** Listen on MCP_PORT. Called by index.ts. */
+export function startServer(): void {
+  createApp().listen(PORT, () => {
     console.log(`Paylo catalog MCP SSE server listening on http://${HOST}:${PORT}`);
     console.log(`Connect with GET /sse and POST /messages?sessionId=<id>`);
   });
@@ -1448,7 +1545,6 @@ export function startServer(): void {
         delete transports[sessionId];
         sessionToSource.delete(sessionId);
       }
-      await server.close();
     } finally {
       process.exit(0);
     }

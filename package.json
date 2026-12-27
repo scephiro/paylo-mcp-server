@@ -1,13 +1,18 @@
 {
   "name": "paylo-mcp-server",
-  "version": "0.1.1",
-  "description": "Universal commerce protocol for AI agents to browse, search, and interact with Paylo stores",
+  "version": "1.1.0",
+  "description": "Find verified Nigerian stores, products and services on Paylo, and a link to buy, from any AI assistant",
   "keywords": [
     "paylo",
     "commerce",
     "mcp",
     "model context protocol",
-    "ai-shopping"
+    "ai-shopping",
+    "nigeria",
+    "ecommerce",
+    "shopping",
+    "escrow",
+    "mcp-server"
   ],
   "author": "Paylo",
   "license": "MIT",

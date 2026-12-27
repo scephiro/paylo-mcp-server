@@ -24,6 +24,15 @@ It speaks Streamable HTTP at `/` and `/mcp`, with legacy SSE at `/sse`. No accou
 
 **Other clients:** any MCP client that supports remote servers can connect to the same URL.
 
+## Try asking
+
+- "Find me a perfume under ₦50,000 from a seller in Lagos"
+- "Find a makeup artist I can book in Wuse, Abuja"
+- "How does Paylo protect my money if a seller doesn't deliver?"
+- "I sell clothes on Instagram. What would Paylo cost me, and how do I open a store?"
+
+The server also offers these as ready-made prompts, in assistants that show them: `find_products`, `book_service`, `how_paylo_protects_buyers` and `start_selling`.
+
 ---
 
 ## Safety and data

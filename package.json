@@ -24,7 +24,7 @@
     "build"
   ],
   "scripts": {
-    "build": "tsc && node src/ui/build.mjs && node -e \"const fs=require('fs');fs.chmodSync('build/index.js','755');fs.copyFileSync('favicon.ico','build/favicon.ico')\"",
+    "build": "tsc && node src/ui/build.mjs && node -e \"const fs=require('fs');fs.chmodSync('build/index.js','755');fs.copyFileSync('favicon.ico','build/favicon.ico');fs.cpSync('docs/screenshots','build/screenshots',{recursive:true})\"",
     "prepare": "npm run build",
     "mcp": "tsx src/server.ts",
     "watch": "tsc --watch",

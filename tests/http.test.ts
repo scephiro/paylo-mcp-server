@@ -38,6 +38,19 @@ describe("over HTTP", () => {
     await Promise.all([a.close(), b.close()]);
   });
 
+  test("serves the listing screenshots, and nothing else, under /screenshots", async () => {
+    for (const name of ["product-search", "product-details", "basket", "bookable-services"]) {
+      const res = await fetch(`${http.base}/screenshots/paylo-${name}.png`);
+      assert.equal(res.status, 200);
+      assert.equal(res.headers.get("content-type"), "image/png");
+      const file = readFileSync(new URL(`../docs/screenshots/paylo-${name}.png`, import.meta.url));
+      assert.deepEqual(Buffer.from(await res.arrayBuffer()), file);
+    }
+    for (const missing of ["", "none.png", "..%2f..%2fpackage.json"]) {
+      assert.notEqual((await fetch(`${http.base}/screenshots/${missing}`)).status, 200);
+    }
+  });
+
   test("handshake, health and server card report the package version", async () => {
     const client = newClient();
     await client.connect(new StreamableHTTPClientTransport(new URL(`${http.base}/mcp`)));

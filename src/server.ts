@@ -9,7 +9,7 @@ import { SSEServerTransport } from "@modelcontextprotocol/sdk/server/sse.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import type { RequestHandlerExtra } from "@modelcontextprotocol/sdk/shared/protocol.js";
 import { randomUUID } from "crypto";
-import { readFileSync } from "fs";
+import { existsSync, readFileSync } from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
 import { z } from "zod";
@@ -1444,6 +1444,16 @@ export function createApp(opts: { sessionIdleMs?: number } = {}) {
       res.redirect(301, `https://usepaylo.com${iconPath}`);
     });
   }
+
+  // Directory listings load their screenshots from a domain we control. The
+  // build copies them beside this file; from source they are read in docs/.
+  const screenshotsDir = [path.join(moduleDir, "screenshots"), path.join(moduleDir, "..", "docs", "screenshots")].find(existsSync);
+  app.get("/screenshots/:name", (req: any, res: any) => {
+    if (!screenshotsDir || !/^[a-z0-9-]+\.png$/.test(req.params.name)) return res.status(404).end();
+    res.sendFile(req.params.name, { root: screenshotsDir, maxAge: "1d" }, (err: any) => {
+      if (err && !res.headersSent) res.status(404).end();
+    });
+  });
 
   // ChatGPT plugin directory: domain verification. The portal shows a token;
   // set it as OPENAI_APPS_CHALLENGE on the host and this answers with exactly

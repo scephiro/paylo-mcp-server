@@ -82,6 +82,18 @@ describe("initialize", () => {
 // ---------------------------------------------------------------------------
 
 describe("tool list", () => {
+  // The Claude directory asks us to confirm this. Guidance across tools
+  // belongs in the server instructions.
+  test("tool descriptions describe their own tool, and give no orders", async () => {
+    const { client } = await connect();
+    const { tools } = await client.listTools();
+    for (const tool of tools) {
+      const text = JSON.stringify([tool.description, tool.inputSchema], (key, value) => (key === "$schema" ? undefined : value));
+      for (const other of tools) assert.ok(!text.includes(other.name), `${tool.name} mentions ${other.name}`);
+      assert.doesNotMatch(text, /\b(use (it|this) (when|before|to)|tell the|treat (it|that) as|answer in|repeat it|pass their|you (must|should))\b/i, tool.name);
+    }
+  });
+
   test("has the signup tool and seller overview, and no deprecated alias", async () => {
     const { client } = await connect();
     const { tools } = await client.listTools();

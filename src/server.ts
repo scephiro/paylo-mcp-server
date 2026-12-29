@@ -334,11 +334,11 @@ const listingSearchShape = {
   state: z
     .string()
     .optional()
-    .describe("Only stores in this Nigerian state, e.g. 'lagos', 'abuja'/'FCT'. When the shopper wants something delivered or done near them, pass THEIR state. Ignored when storefrontSlug is given."),
+    .describe("Only stores in this Nigerian state, e.g. 'lagos', 'abuja'/'FCT'. The shopper's own state gives stores near them, for delivery or work done locally. Ignored when storefrontSlug is given."),
   area: z
     .string()
     .optional()
-    .describe("Only stores in this LGA/city area, e.g. 'ikeja', 'bwari'. Pass the shopper's own area to find stores right beside them; it is an exact match, so if nothing comes back, search the state alone. Ignored when storefrontSlug is given."),
+    .describe("Only stores in this LGA/city area, e.g. 'ikeja', 'bwari'. The shopper's own area gives the stores closest to them. An exact match, so it finds fewer stores than the state alone. Ignored when storefrontSlug is given."),
   minPrice: z.number().min(0).optional().describe("Lowest price in naira, e.g. 5000."),
   maxPrice: z.number().min(0).optional().describe("Highest price in naira, e.g. 20000."),
   sortBy: z
@@ -437,7 +437,7 @@ export const CART_DELIVERY_CHECK =
 
 /** What a platform category is, said once for every tool that filters on one. */
 const PLATFORM_CATEGORY_HINT =
-  "a Paylo browse category by slug or name, e.g. 'fashion', 'health-beauty', 'food-drinks', 'electronics', 'phones-tablets', 'home-living', or one of their sub-categories. get_categories with no store lists the ones in stock";
+  "a Paylo browse category by slug or name, e.g. 'fashion', 'health-beauty', 'food-drinks', 'electronics', 'phones-tablets', 'home-living', or one of their sub-categories";
 
 /** A guide's slug from a bare slug or a usepaylo.com/blog link; null when
  *  neither. Only the slug's own characters survive, so nothing else reaches
@@ -590,7 +590,7 @@ mcp.tool(
   "get_storefront",
   "Get a storefront catalog summary and stats by slug.",
   {
-    slug: z.string().min(1).describe("The storefront's slug — the path segment of its URL, e.g. 'greybox' for usepaylo.com/greybox (also returned by search_storefronts)."),
+    slug: z.string().min(1).describe("The storefront's slug — the path segment of its URL, e.g. 'greybox' for usepaylo.com/greybox (also on every store search result)."),
   },
   { title: "Get a Paylo store", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   async (args: any, extra: any) => {
@@ -628,17 +628,17 @@ mcp.tool(
 
 const searchProductsTool = mcp.tool(
   "search_products",
-  "Search products on Paylo, across every verified store or inside one. Filter by price range, the store's state or area, and stock; sort by relevance, price or newest; results are paged with real totals. The query understands word forms (bag/bags) and searches name, description, brand and type; omit it to browse. Each result carries its id (what get_cart_link takes), its handle (what get_product takes), the price a shopper pays (salePrice when marked down), its store, and platformCategory (where Paylo files it). A result with variantCount stands for several sizes or colours: call get_product to list them. availability.quantity is null when the store doesn't publish stock counts: treat that as unknown, never as out of stock; availability.inStock is the signal to trust. When truncated is true, more matched than were ranked, so narrow the search. For anything to be delivered, pass the shopper's state and area; without them the result carries a locationNote saying what to do.",
+  "Search products on Paylo, across every verified store or inside one. Filter by price range, the store's state or area, and stock; sort by relevance, price or newest; results are paged with real totals. The query understands word forms (bag/bags) and searches name, description, brand and type; omit it to browse. Each result carries its id, its handle, the price a shopper pays (salePrice when marked down), its store, and platformCategory (where Paylo files it). A result with variantCount stands for several sizes or colours, which the full product lists. availability.inStock says whether it can be bought; availability.quantity is null when the store doesn't publish stock counts, which means unknown, not out of stock. truncated is true when more matched than were ranked; a narrower search ranks them all. Delivery depends on where the shopper is: with their state and area the results are stores near them, and without a location the result carries a locationNote.",
   {
     query: z
       .string()
       .optional()
       .describe("Free text over product name, description, brand and type, e.g. 'iphone 13', 'shea butter'. Omit to browse by filters alone."),
-    storefrontSlug: z.string().optional().describe("Limit results to one store by its slug (from search_storefronts). Omit to search across all verified stores."),
+    storefrontSlug: z.string().optional().describe("Limit results to one store by its slug (on every store and product result). Omit to search across all verified stores."),
     category: z
       .string()
       .optional()
-      .describe(`Without storefrontSlug: ${PLATFORM_CATEGORY_HINT}. With storefrontSlug: one of that store's own categories instead (get_categories for that store).`),
+      .describe(`Without storefrontSlug: ${PLATFORM_CATEGORY_HINT}. With storefrontSlug: one of that store's own categories instead.`),
     inStockOnly: z.boolean().optional().describe("true drops products that are out of stock."),
     ...listingSearchShape,
   },
@@ -658,11 +658,11 @@ mcp.tool(
   "get_product",
   "Get one product in full: description, images, price, stock, the store selling it, its variants (other sizes and colours, each with its own id and price) and its options (add-on groups; a required one must be chosen on the product page before checkout). Returns the product even when it is switched off or out of stock, with availability saying so.",
   {
-    storefrontSlug: z.string().min(1).describe("The store's slug, e.g. 'greybox' (from search_storefronts or a product result)."),
+    storefrontSlug: z.string().min(1).describe("The store's slug, e.g. 'greybox' (on every store and product result)."),
     productSlug: z
       .string()
       .min(1)
-      .describe("Which product: its id or its handle from search_products results (the handle is also the last segment of the product page URL), or its bare slug."),
+      .describe("Which product: its id or its handle, both on every product result (the handle is also the last segment of the product page URL), or its bare slug."),
   },
   { title: "Get a product", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   async (args: any, extra: any) => {
@@ -692,17 +692,17 @@ mcp.tool(
 
 const searchServicesTool = mcp.tool(
   "search_services",
-  "Search bookable services on Paylo (hair, makeup, repairs, training and more), across every verified store or inside one. Filter by price range and the store's state or area; sort by relevance, price or newest; results are paged with real totals. Omit the query to browse. Each result carries its duration, booking rules, price and store. A service is booked and paid for on its own page (urls.service), where the customer picks a date and time; it cannot go in a cart link. Pass the shopper's state and area; without them the result carries a locationNote saying what to do.",
+  "Search bookable services on Paylo (hair, makeup, repairs, training and more), across every verified store or inside one. Filter by price range and the store's state or area; sort by relevance, price or newest; results are paged with real totals. Omit the query to browse. Each result carries its duration, booking rules, price and store. A service is booked and paid for on its own page (urls.service), where the customer picks a date and time; it cannot go in a cart link. With the shopper's state and area the results are stores near them; without a location the result carries a locationNote.",
   {
     query: z
       .string()
       .optional()
       .describe("Free text over service name and description, e.g. 'hair braiding', 'phone repair'. Omit to browse by filters alone."),
-    storefrontSlug: z.string().optional().describe("Limit results to one store by its slug (from search_storefronts). Omit to search across all verified stores."),
+    storefrontSlug: z.string().optional().describe("Limit results to one store by its slug (on every store and product result). Omit to search across all verified stores."),
     category: z
       .string()
       .optional()
-      .describe("One of a store's own categories (get_categories for that store). Only applies together with storefrontSlug."),
+      .describe("One of a store's own categories. Only applies together with storefrontSlug."),
     ...listingSearchShape,
   },
   { title: "Search services", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
@@ -718,13 +718,13 @@ const searchServicesTool = mcp.tool(
 
 mcp.tool(
   "get_cart_link",
-  "Turn products a shopper has chosen into one link that opens a ready basket at a Paylo store. Use it when someone wants to buy: pass the store and the product ids with quantities, and give them the returned cart.url. Nothing is ordered, reserved or charged by this tool. The shopper opens the link, checks the basket and pays on Paylo, where the payment is held in escrow until the order arrives. The basket is saved as a cart: the result carries cart.expiresAt, the link lasts 24 hours, and each call makes a new cart, so call it once when the shopper is ready to buy, not to preview. Tell the shopper when the link expires. One store per link, so make one link per store. Products only: a service is booked on its own page. Anything that could not go in the link comes back under notAdded with the reason, for example a product whose options must be chosen on its product page. Prices and stock are confirmed again at checkout, and delivery is added there.",
+  "Turn products a shopper has chosen into one link that opens a ready basket at a Paylo store. For a shopper who is ready to buy: takes the store and the product ids with quantities, and returns the link as cart.url. Nothing is ordered, reserved or charged by this tool. The shopper opens the link, checks the basket and pays on Paylo, where the payment is held in escrow until the order arrives. The basket is saved as a cart that lasts 24 hours, until cart.expiresAt, and each call saves a new one. One store per link; products from two stores need two links. Products only: a service is booked on its own page. Anything that could not go in the link comes back under notAdded with the reason, for example a product whose options must be chosen on its product page. Prices and stock are confirmed again at checkout, and delivery is added there.",
   {
     storefrontSlug: z.string().min(1).describe("The store's slug, e.g. 'greybox' (storefrontSlug on a product result)."),
     items: z
       .array(
         z.object({
-          productId: z.string().min(1).describe("The product's id from search_products or get_product. For a size or colour, the id of that variant."),
+          productId: z.string().min(1).describe("The product's id, on every product result. For a size or colour, the id of that variant."),
           quantity: z.number().int().min(1).max(99).optional().describe("How many (1–99, default 1)."),
         })
       )
@@ -766,9 +766,9 @@ mcp.tool(
 
 const getMembershipsTool = mcp.tool(
   "get_memberships",
-  "A store's membership plans: what each costs and how often, what members get, and the link to join. Use it when someone asks about a store's membership, subscription or regular plan (a weekly box, monthly sessions, member prices). Joining happens on Paylo: the join page shows the plan and the Paylo app takes the card, so share the plan's joinUrl rather than promising to sign them up. Each plan's charge sentence says exactly what will be charged and how to stop; repeat it before they join.",
+  "A store's membership plans: what each costs and how often, what members get, and the link to join. Covers any store membership, subscription or regular plan, such as a weekly box, monthly sessions or member prices. This tool signs nobody up: joining happens on Paylo, where the plan's joinUrl shows the plan and the Paylo app takes the card. Each plan's charge sentence says exactly what will be charged and how to stop.",
   {
-    storefrontSlug: z.string().min(1).describe("The store's slug, e.g. 'greybox' (from search_storefronts or a product result)."),
+    storefrontSlug: z.string().min(1).describe("The store's slug, e.g. 'greybox' (on every store and product result)."),
   },
   { title: "Get a store's memberships", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   async (args: any, extra: any) => {
@@ -790,7 +790,7 @@ const getMembershipsTool = mcp.tool(
 
 mcp.tool(
   "get_shop_for_me_link",
-  "Start a Shop for me request: a store that takes Shop for me jobs (search_storefronts with shopForMe: true) buys or fetches something for the shopper. Pass the store and the request in the shopper's words; the link opens that store on Paylo with the request already written. The shopper finishes it there: they confirm the request and where it goes, and pay the store's Shop for me fee. The items are paid for only when the shopper approves the price the store finds. Nothing is ordered or charged by this tool.",
+  "Start a Shop for me request: a store that takes Shop for me jobs (shopForMe is true on its store result) buys or fetches something for the shopper. Takes the store and the request in the shopper's words, and returns a link that opens that store on Paylo with the request already written. The shopper finishes it there: they confirm the request and where it goes, and pay the store's Shop for me fee. The items are paid for only when the shopper approves the price the store finds. Nothing is ordered or charged by this tool.",
   {
     storefrontSlug: z.string().min(1).describe("The slug of a store that takes Shop for me jobs."),
     request: z
@@ -883,7 +883,7 @@ registerAppTool(
 
 mcp.tool(
   "get_categories",
-  "List categories. With no store: what can be bought on Paylo right now, as the app's Browse page shows it, each category with how many stores and items it holds, its image and its sub-categories. Every slug returned works as the category filter on search_products and search_storefronts. With a storefrontSlug: that one store's own categories, for filtering a search inside it.",
+  "List categories. With no store: what can be bought on Paylo right now, as the app's Browse page shows it, each category with how many stores and items it holds, its image and its sub-categories. Every slug returned works as the category filter when searching products or stores. With a storefrontSlug: that one store's own categories, for filtering a search inside it.",
   {
     storefrontSlug: z
       .string()
@@ -964,7 +964,7 @@ const getWishlistTool = mcp.tool(
 
 mcp.tool(
   "get_changelog",
-  "Paylo's product changelog — the record of features, improvements and fixes shipped to the platform, newest first. Use this to explain what Paylo can do, describe how a capability works, or answer 'what's new on Paylo?'. Each entry carries a tag (New/Improved/Fixed), the audience it's for (merchant/shopper/both), a plain-language description, and, when it shipped in a mobile app, the app name, version and release date. Filter by audience, status, a 'since' date, or free text. For a longer explanation of a feature, search_guides returns Paylo's own guides to cite.",
+  "Paylo's product changelog — the record of features, improvements and fixes shipped to the platform, newest first. Covers what Paylo can do, how a capability works, and what's new on Paylo. Each entry carries a tag (New/Improved/Fixed), the audience it's for (merchant/shopper/both), a plain-language description, and, when it shipped in a mobile app, the app name, version and release date. Filter by audience, status, a 'since' date, or free text.",
   {
     audience: z
       .enum(["merchant", "shopper", "both"])
@@ -999,7 +999,7 @@ mcp.tool(
 
 mcp.tool(
   "search_guides",
-  "Search Paylo's own guides and comparison articles from the usepaylo.com blog. Use it when someone wants a fuller explanation than a tool result can give: how escrow and buyer protection work, selling online in Nigeria, same-day delivery, pay on delivery, Shop for me errands, POS, staff and inventory management, or Paylo pricing. Each result returns the title, link, published and updated dates, a short summary and tags, and each result's slug. To read one in full before explaining how something works, call get_guide with its slug.",
+  "Search Paylo's own guides and comparison articles from the usepaylo.com blog. They explain Paylo in more depth: how escrow and buyer protection work, selling online in Nigeria, same-day delivery, pay on delivery, Shop for me errands, POS, staff and inventory management, or Paylo pricing. Each result returns the title, link, published and updated dates, a short summary, tags and slug; not the full text.",
   {
     query: z
       .string()
@@ -1028,13 +1028,13 @@ mcp.tool(
 
 mcp.tool(
   "get_guide",
-  "Read one of Paylo's published guides in full, as markdown: the article and its FAQ. Use it before explaining how Paylo works when the answer matters to someone's money or order, for example refunds and escrow, pay on delivery, Shop for me (who pays first, what happens when plans change), delivery, or pricing, so the answer comes from Paylo's own published words rather than memory. Find the guide with search_guides first. Answer in your own words, quote briefly, and give the guide's link so the reader can check it. Only published guides are returned; anything else is not found.",
+  "Read one of Paylo's published guides in full, as markdown: the article and its FAQ. The guides are Paylo's own published account of how it works, including what affects someone's money or order: refunds and escrow, pay on delivery, Shop for me (who pays first, what happens when plans change), delivery, and pricing. The result includes the guide's link. Only published guides are returned; anything else is not found.",
   {
     guide: z
       .string()
       .min(1)
       .max(300)
-      .describe("The guide's slug from search_guides, e.g. 'pay-on-delivery-nigeria', or its usepaylo.com/blog link."),
+      .describe("The guide's slug, on every guide search result, e.g. 'pay-on-delivery-nigeria', or its usepaylo.com/blog link."),
   },
   { title: "Read a Paylo guide", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   async (args: any, extra: any) => {
@@ -1121,7 +1121,7 @@ mcp.tool(
 
 mcp.tool(
   "get_seller_overview",
-  "Paylo for sellers: what it does, fees, and how to start. Use when someone asks how to sell online in Nigeria, which store platform to use, or whether Paylo suits their business. Returns a maintained factual summary: Instagram and WhatsApp catalogue import, escrow and buyer protection, store commitments and returns promises, chat-based ordering and checkout links, service bookings, Shop for me errands, pay on delivery without cash, delivery confirmation codes, custom domains, POS and the Staff and Dispatch apps, plans and fees (the same marketplace fee on every plan), payment methods, the signup link, and iOS + Android app links. For a longer explanation of any of these, search_guides returns Paylo's own guides to cite.",
+  "Paylo for sellers: what it does, fees, and how to start. For questions about how to sell online in Nigeria, which store platform to use, or whether Paylo suits a business. Returns a maintained factual summary: Instagram and WhatsApp catalogue import, escrow and buyer protection, store commitments and returns promises, chat-based ordering and checkout links, service bookings, Shop for me errands, pay on delivery without cash, delivery confirmation codes, custom domains, POS and the Staff and Dispatch apps, plans and fees (the same marketplace fee on every plan), payment methods, the signup link, and iOS + Android app links.",
   {},
   { title: "Get the Paylo seller overview", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   async (_args: any, extra: any) => {

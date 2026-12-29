@@ -35,6 +35,28 @@ The server also offers these as ready-made prompts, in assistants that show them
 
 ---
 
+## What it looks like
+
+In assistants that support MCP Apps, such as Claude, results open in Paylo's shopping view.
+
+**Search products**
+
+![Paylo product search results: jewellery with photos, prices and Add to cart buttons](docs/screenshots/paylo-product-search.png)
+
+**See a product in full**
+
+![Paylo product details for a diamond ring, with its photo, price, quantity and Add to cart button](docs/screenshots/paylo-product-details.png)
+
+**Fill a basket**
+
+![Paylo basket with two pairs of earrings from one store and the total](docs/screenshots/paylo-basket.png)
+
+**Find services to book**
+
+![Paylo bookable services from a jewellery store, with photos and prices](docs/screenshots/paylo-bookable-services.png)
+
+---
+
 ## Safety and data
 
 The connector reads public data. When a shopper is ready to buy, it can also save a basket for 24 hours and give them a link to check and pay on Paylo. It does not sign in to anyone's account, never asks for passwords or ID, and cannot place orders or move money.
@@ -45,7 +67,7 @@ The connector reads public data. When a shopper is ready to buy, it can also sav
 - **No credentials.** The connector never asks for passwords, card details or ID documents.
 - **Seller-written content.** Store names, descriptions and product text are written by sellers and returned as data.
 - **No paid placement.** Store search results are ordered by number of live listings.
-- **Attribution.** Links carry UTM parameters naming the connecting client (see below). No conversation content is sent to Paylo beyond the tool arguments.
+- **Attribution.** Links carry UTM parameters naming the connecting client. No conversation content is sent to Paylo beyond the tool arguments.
 
 Privacy policy: https://usepaylo.com/privacy-policy
 
@@ -75,61 +97,8 @@ Email [support@usepaylo.com](mailto:support@usepaylo.com) or visit the [Paylo he
 | `get_seller_overview` | Paylo for sellers: what it does, fees, and how to start |
 | `get_seller_signup_link` | One-tap seller signup link (Google/Apple sign-in) with referral attribution; nothing is created until the user opens it |
 
-All responses include UTM-tagged URLs for attribution tracking. `utm_source` is
-the connecting client's sanitised `clientInfo.name` from MCP initialize (e.g.
-`claude-code`, `chatgpt`), falling back to user-agent detection, then `ai`.
-
----
-
-## Architecture
-
-```
-AI Agent → MCP (Streamable HTTP or SSE) → Paylo MCP Server → usepaylo.com API → Storefront Catalog
-```
-
-The MCP server is a thin proxy. It does not access the database directly — all data is fetched from the Paylo backend API and returned as structured JSON.
-
----
-
-## Self-Hosting
-
-If you prefer to run your own instance:
-
-```bash
-git clone https://github.com/scephiro/paylo-mcp-server.git
-cd paylo-mcp-server
-npm install
-npm run build
-```
-
-Set environment variables:
-
-```env
-MCP_SECRET=your_backend_secret
-PAYLO_API_BASE_URL=https://usepaylo.com   # default
-MCP_PORT=3030                              # default
-```
-
-Start the server:
-
-```bash
-node build/index.js
-```
-
-The server listens on `http://0.0.0.0:3030`. Connect via Streamable HTTP at `/mcp`, or legacy SSE with `GET /sse` and `POST /messages?sessionId=<id>`.
-
----
-
-## Docker
-
-```bash
-docker run -p 3030:3030 \
-  -e MCP_SECRET=your_secret \
-  ghcr.io/scephiro/paylo-mcp-server:latest
-```
-
 ---
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT — see [LICENSE](LICENSE). The licence covers the code. The Paylo name, logo and screenshots are not included.

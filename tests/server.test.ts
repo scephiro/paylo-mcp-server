@@ -380,14 +380,30 @@ describe("search_products", () => {
       name: "search_products",
       arguments: { query: "wig", storefrontSlug: "ada-store", state: "lagos", sortBy: "newest" },
     });
-    assert.equal(fetchCalls.length, 1);
-    const url = new URL(fetchCalls[0]);
+    const url = new URL(fetchCalls.find((c) => c.includes("/products"))!);
     assert.equal(url.pathname, "/api/gpt/catalog/ada-store/products");
     assert.equal(url.searchParams.get("search"), "wig");
     assert.equal(url.searchParams.get("q"), null);
     assert.equal(url.searchParams.get("state"), null, "location filters don't apply inside one store");
     assert.equal(url.searchParams.get("sortBy"), "created");
     assert.equal(url.searchParams.get("sortOrder"), "desc");
+  });
+
+  test("one-store results name their store, so the view can add them to the basket", async () => {
+    const answer = (data: unknown, status = 200) => new Response(JSON.stringify({ success: status === 200, data }), { status });
+    for (const [slug, summary, expected] of [
+      ["named-store", answer({ storefront: { name: "Ada" } }), { slug: "named-store", name: "Ada" }],
+      ["unread-store", answer(null, 500), { slug: "unread-store" }],
+    ] as const) {
+      globalThis.fetch = (async (url: any) =>
+        /\/(products|services)\?/.test(String(url)) ? answer({ products: [{ id: "p1" }], services: [{ id: "s1" }] }) : summary.clone()) as typeof fetch;
+      const { client } = await connect();
+      for (const [name, key] of [["search_products", "products"], ["search_services", "services"]]) {
+        const [item] = JSON.parse(resultText(await client.callTool({ name, arguments: { storefrontSlug: slug } })))[key];
+        assert.equal(item.storefrontSlug, slug);
+        assert.deepEqual(item.store, expected);
+      }
+    }
   });
 
   test("browses without a query", async () => {

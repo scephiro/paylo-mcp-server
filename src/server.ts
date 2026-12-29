@@ -393,6 +393,44 @@ export function locationNote(args: any, data: any, listKey: "products" | "servic
   return undefined;
 }
 
+type StoreSummary = { slug: string; name?: string };
+const storeSummaries = new Map<string, { store: StoreSummary; expires: number }>();
+
+/** Which store a one-store search was in. That route's listings do not name
+ *  their store, and without it the shopping view cannot add them to the basket.
+ *  If the store's name cannot be read the slug alone is enough for that. */
+async function storeSummary(slug: string): Promise<StoreSummary> {
+  const known = storeSummaries.get(slug);
+  if (known && known.expires > Date.now()) return known.store;
+  try {
+    const payload = await fetchFromApi<{ data?: StorefrontCatalogData }>(`/api/gpt/catalog/${encodeURIComponent(slug)}`);
+    const { name } = (payload.data?.storefront ?? {}) as Partial<StoreSummary>;
+    const store = { slug, name };
+    if (storeSummaries.size > 1000) storeSummaries.clear();
+    if (name) storeSummaries.set(slug, { store, expires: Date.now() + 10 * 60_000 });
+    return store;
+  } catch {
+    return { slug };
+  }
+}
+
+/** One page of products or services, each naming its store. */
+async function fetchListings(args: any, source: string, listKey: "products" | "services"): Promise<any> {
+  const slug: string | undefined = args.storefrontSlug;
+  const [payload, store] = await Promise.all([
+    fetchFromApi<{ success: boolean; data?: any }>(
+      slug ? `/api/gpt/catalog/${encodeURIComponent(slug)}/${listKey}` : `/api/gpt/${listKey}`,
+      listingSearchParams(args, source, Boolean(slug))
+    ),
+    slug ? storeSummary(slug) : undefined,
+  ]);
+  const data: any = applyUtmToAnyUrl(payload.data || {}, source);
+  if (store && Array.isArray(data[listKey])) {
+    data[listKey] = data[listKey].map((item: any) => ({ storefrontSlug: store.slug, store, ...item }));
+  }
+  return data;
+}
+
 /** Added to every cart link: delivery is priced at checkout from the address. */
 export const CART_DELIVERY_CHECK =
   "Delivery is priced at checkout from the shopper's address, and a store may not deliver everywhere. If you know the shopper is outside this store's state or area, tell them before they open the link.";
@@ -607,14 +645,7 @@ const searchProductsTool = mcp.tool(
   { title: "Search products", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   async (args: any, extra: any) => {
     const source = getSource(extra);
-    const path = args.storefrontSlug
-      ? `/api/gpt/catalog/${encodeURIComponent(args.storefrontSlug)}/products`
-      : "/api/gpt/products";
-    const payload = await fetchFromApi<{ success: boolean; data?: any }>(
-      path,
-      listingSearchParams(args, source, Boolean(args.storefrontSlug))
-    ).catch(asToolError);
-    const data: any = applyUtmToAnyUrl(payload.data || {}, source);
+    const data = await fetchListings(args, source, "products").catch(asToolError);
     const note = locationNote(args, data, "products");
     return {
       content: [{ type: "text", text: JSON.stringify(note ? { locationNote: note, ...data } : data, null, 2) }],
@@ -677,14 +708,7 @@ const searchServicesTool = mcp.tool(
   { title: "Search services", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   async (args: any, extra: any) => {
     const source = getSource(extra);
-    const path = args.storefrontSlug
-      ? `/api/gpt/catalog/${encodeURIComponent(args.storefrontSlug)}/services`
-      : "/api/gpt/services";
-    const payload = await fetchFromApi<{ success: boolean; data?: any }>(
-      path,
-      listingSearchParams(args, source, Boolean(args.storefrontSlug))
-    );
-    const data: any = applyUtmToAnyUrl(payload.data || {}, source);
+    const data = await fetchListings(args, source, "services");
     const note = locationNote(args, data, "services");
     return {
       content: [{ type: "text", text: JSON.stringify(note ? { locationNote: note, ...data } : data, null, 2) }],
